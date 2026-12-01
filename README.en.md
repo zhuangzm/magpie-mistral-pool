@@ -106,6 +106,9 @@ How the bridge works:
 | `bridgeTtlMs` | 1800000 | recycle a fully idle bridge (no active request/session) after this long; `0` or `false` disables |
 | `relayAfterMs` | 45000 | when a tool call turns into a relay notice |
 | `sessionTtlMs` | 600000 | idle session expiry |
+| `parkedTtlMs` | 1800000 | maximum wait for client tool results before recycling the child |
+| `parkedEvictAfterMs` | 300000 | when full with no idle session, evict the longest-parked tool session past this grace period |
+| `sweepIntervalMs` | 60000 | session-reclamation sweep interval |
 | `sessionsDir` | derived from the key hash | ACP session storage base directory; the actual root is derived per key as `<base>/<keyId>/sessions` (default `~/.magpie-mistral-pool/<keyId>/sessions`); it determines the plugin paths inside the system prompt, so keep it stable |
 | `sessionRetentionDays` | 30 | prune stored sessions whose mtime is older than N days (`0` disables) |
 | `maxSavedSessions` | 200 | keep only the newest N stored session entries (`0` disables) |
@@ -116,6 +119,11 @@ How the bridge works:
 | `firstOutputMs` | 720000 | first-byte budget |
 | `idleMs` | 300000 | idle budget between stream chunks |
 | `includeApiSurface` | `false` | also expose `codestral` / `ministral` / `pixtral`; also togglable live via the Magpie panel's `Show API-surface models` option |
+
+The parked timer starts when tool calls are handed to the client, independently of `sessionTtlMs`.
+Idle sessions are evicted first; only when none is available can a parked session past its grace period be recycled.
+Raise `parkedEvictAfterMs` for tools that may run longer than five minutes, and `parkedTtlMs` for tools exceeding thirty minutes.
+Late tool results are replayed with the conversation history into a new child, losing the original child's warm state.
 
 Environment: `VIBE_ACP_CMD` overrides the `vibe-acp` command; `HTTPS_PROXY` / `HTTP_PROXY` / `ALL_PROXY` / `NO_PROXY` take part in the proxy lookup described under *Proxy*.
 
@@ -295,7 +303,7 @@ endpoint fails.
 | --- | --- |
 | 402 in `direct` | the `$30` API pool is exhausted; switch to `engine: "acp"` (with `vibe-acp` installed) to bill the `$300` Vibe pool |
 | 402 in `acp` | the `$300` Vibe pool is exhausted, or the child's account has no Vibe entitlement; the plugin returns the upstream error and does not retry or cool down on its own |
-| `MAX_SESSIONS` | 8 concurrent ACP children is the default; raise `maxSessions` for more client windows, or let idle sessions expire through `sessionTtlMs` |
+| `MAX_SESSIONS` | 8 concurrent ACP children is the default; raise `maxSessions` for more client windows, or tune `parkedTtlMs` / `parkedEvictAfterMs` to reclaim abandoned tool sessions; idle sessions still use `sessionTtlMs` |
 | 403 on `/billing/budget` | expected without the org-usage permission; the card shows the plan only |
 | 429 | Magpie's own retry semantics apply; the plugin invents no cooldown |
 | 499 / session interruptions | the client canceled the call or hit its own timeout (most cancels arrive in <200ms per the gateway log; the upstream never sees a reason); since v0.1.3 the ACP child stays warm and retries resume on the same session |
