@@ -7,6 +7,12 @@ import { randomBytes } from 'node:crypto'
 
 export const DEFAULT_FIRST_OUTPUT_MS = 720_000
 export const DEFAULT_SESSION_TTL_MS = 10 * 60 * 1_000
+// Client-side tool calls may never return after a cancellation or a new
+// conversation key. Give fresh calls time to finish without pinning a child
+// forever when the client has abandoned the conversation.
+export const DEFAULT_PARKED_TTL_MS = 30 * 60 * 1_000
+export const DEFAULT_PARKED_EVICT_MS = 5 * 60 * 1_000
+export const DEFAULT_SWEEP_MS = 60_000
 export const DEFAULT_RELAY_MS = 45_000
 export const DEFAULT_CANCEL_SETTLE_MS = 5_000
 export const DEFAULT_MAX_SESSIONS = 8
@@ -126,6 +132,7 @@ export class Turn {
     this.events = new Queue()
     this.calls = new Map()
     this.pendingCalls = new Map()
+    this.parkedAt = 0
     this.finished = false
     this.settled = false
     this.produced = false
@@ -145,6 +152,11 @@ export class Turn {
     this.calls.set(call.id, call)
     this.events.push({ kind: 'park', call })
     return call
+  }
+
+  issue(call) {
+    this.pendingCalls.set(call.id, call)
+    this.parkedAt = Date.now()
   }
 
   onUpdate(update) {

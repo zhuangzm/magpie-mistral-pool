@@ -51,6 +51,9 @@ import {
   DEFAULT_CANCEL_SETTLE_MS,
   DEFAULT_FIRST_OUTPUT_MS,
   DEFAULT_MAX_SESSIONS,
+  DEFAULT_PARKED_EVICT_MS,
+  DEFAULT_PARKED_TTL_MS,
+  DEFAULT_SWEEP_MS,
   DEFAULT_RELAY_MS,
   DEFAULT_SESSION_TTL_MS,
   PARK_SETTLE_MS,
@@ -94,7 +97,8 @@ export class AcpBridge {
       listTools: (tenantKey) => this.#listTools(tenantKey),
       callTool: (request) => this.#callTool(request),
     }, { log })
-    this.sweeper = setInterval(() => this.#sweep(), 60_000)
+    const sweepMs = Number(options.sweepIntervalMs) > 0 ? Number(options.sweepIntervalMs) : DEFAULT_SWEEP_MS
+    this.sweeper = setInterval(() => this.#sweep(), sweepMs)
     this.sweeper.unref?.()
     registerLive(this)
   }
@@ -102,6 +106,7 @@ export class AcpBridge {
   get stats() {
     return {
       conversations: this.conversations.size,
+      parked: [...this.conversations.values()].filter((conv) => conv.turn?.pendingCalls.size > 0).length,
       live: [...this.conversations.values()].filter((conv) => conv.alive).length,
       activeRequests: this.activeRequests,
       lastUsed: this.lastUsed,
@@ -841,7 +846,7 @@ export class AcpBridge {
           }
           for (let index = 0; index < batch.length; index += 1) {
             const call = batch[index]
-            turn.pendingCalls.set(call.id, call)
+            turn.issue(call)
             yield sse(chunk({
               id,
               model,
@@ -908,7 +913,7 @@ export class AcpBridge {
           batch.push(next.call)
         }
         for (const call of batch) {
-          turn.pendingCalls.set(call.id, call)
+          turn.issue(call)
           toolCalls.push(call)
         }
         return { text, reasoning, toolCalls, park: true, usage: this.#takeTurnUsage(conv, turn, turn.usage) }
@@ -959,9 +964,15 @@ export class AcpBridge {
 
   #sweep() {
     const ttl = Number(this.options.sessionTtlMs) > 0 ? Number(this.options.sessionTtlMs) : DEFAULT_SESSION_TTL_MS
+    const parkedTtl = Number(this.options.parkedTtlMs) > 0 ? Number(this.options.parkedTtlMs) : DEFAULT_PARKED_TTL_MS
     const now = Date.now()
     for (const [key, conv] of this.conversations) {
-      if (conv.turn?.pendingCalls.size > 0) continue
+      if (conv.turn?.pendingCalls.size > 0) {
+        if (now - this.#parkedSince(conv) <= parkedTtl) continue
+        this.#reclaimParked(conv, 'expired', now)
+        this.conversations.delete(key)
+        continue
+      }
       if (conv.turn && !conv.turn.settled && !conv.turn.finished) continue
       if (now - conv.lastUsed > ttl) {
         this.#reset(conv)
@@ -1003,17 +1014,44 @@ export class AcpBridge {
     return count
   }
 
+  #parkedSince(conv) {
+    return conv.turn?.parkedAt || conv.lastUsed
+  }
+
+  #reclaimParked(conv, why, now = Date.now()) {
+    const tools = [...conv.turn.pendingCalls.values()].map((call) => call.name).join(',')
+    const age = Math.round((now - this.#parkedSince(conv)) / 1000)
+    this.log?.('warn', `Vibe ACP session ${conv.tag} ${why} after waiting ${age}s for client tool results (${tools}); the child was recycled`)
+    this.#reset(conv)
+  }
+
+  // Prefer the least recently used idle session. When every live session is
+  // parked on client tools, recycle the one parked longest, but only past the
+  // grace period, so a client that is still running its tools keeps its child.
   #evictIdle() {
+    const grace = Number(this.options.parkedEvictAfterMs) > 0 ? Number(this.options.parkedEvictAfterMs) : DEFAULT_PARKED_EVICT_MS
+    const now = Date.now()
     let best
+    let parked
     for (const conv of this.conversations.values()) {
       if (!conv.alive) continue
-      if (conv.turn?.pendingCalls.size > 0) continue
+      if (conv.turn?.pendingCalls.size > 0) {
+        const since = this.#parkedSince(conv)
+        if (now - since >= grace && (!parked || since < this.#parkedSince(parked))) parked = conv
+        continue
+      }
       if (conv.turn && !conv.turn.settled && !conv.turn.finished) continue
       if (!best || conv.lastUsed < best.lastUsed) best = conv
     }
-    if (!best) return false
-    this.#reset(best)
-    return true
+    if (best) {
+      this.#reset(best)
+      return true
+    }
+    if (parked) {
+      this.#reclaimParked(parked, 'evicted', now)
+      return true
+    }
+    return false
   }
 }
 

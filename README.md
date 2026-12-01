@@ -104,6 +104,9 @@ vibe-acp --version
 | `bridgeTtlMs` | 1800000 | 空闲桥整体回收阈值：无活跃请求/会话且闲置超过该时长即销毁（0 或 false 关闭） |
 | `relayAfterMs` | 45000 | 多久后转为 relay 提示 |
 | `sessionTtlMs` | 600000 | 会话空闲多久回收 |
+| `parkedTtlMs` | 1800000 | 等待客户端工具结果的最长时间；超过后回收子进程 |
+| `parkedEvictAfterMs` | 300000 | 槽位全满且没有空闲会话时，可淘汰等待超过该时长的最老工具会话 |
+| `sweepIntervalMs` | 60000 | 会话回收扫描间隔 |
 | `sessionsDir` | 按 key 哈希派生 | ACP 会话存储基目录，实际存储根为 `<基目录>/<keyId>/sessions`（默认 `~/.magpie-mistral-pool/<keyId>/sessions`）；它决定系统提示词里的插件路径，运行期间保持稳定 |
 | `sessionRetentionDays` | 30 | 会话存储按 mtime 清理超过 N 天的历史条目（0 关闭） |
 | `maxSavedSessions` | 200 | 会话存储最多保留最新 N 条记录（0 关闭） |
@@ -114,6 +117,11 @@ vibe-acp --version
 | `firstOutputMs` | 720000 | 首字节预算 |
 | `idleMs` | 300000 | 流式 chunk 之间的空闲预算 |
 | `includeApiSurface` | `false` | 是否放出 `codestral` / `ministral` / `pixtral`；也可在 Magpie 面板的 `Show API-surface models` 开关实时切换 |
+
+等待工具结果的计时从工具调用交给客户端时开始，独立于 `sessionTtlMs`。
+优先淘汰空闲会话；没有空闲会话时，才回收超过宽限期的工具会话。
+工具可能运行超过 5 分钟时，可调大 `parkedEvictAfterMs`；超过 30 分钟时，也需调大 `parkedTtlMs`。
+晚到的工具结果会随历史重放到新子进程，无法保留原子进程的温热状态。
 
 环境变量：`VIBE_ACP_CMD` 覆盖 `vibe-acp` 命令；`HTTPS_PROXY` / `HTTP_PROXY` / `ALL_PROXY` / `NO_PROXY` 参与下面的代理自动探测。
 
@@ -263,7 +271,7 @@ REPLAY_OVERFLOW 拒收，与重放路径口径一致，不再静默截断。
 | --- | --- |
 | `direct` 模式 402 | `$30` API 池用尽；改 `engine: "acp"`（并装好 `vibe-acp`）去吃 `$300` Vibe 池 |
 | `acp` 模式 402 | `$300` Vibe 池用尽，或子进程用的账号没有 Vibe 权益；插件原样返回上游错误，不自作重试或冷却 |
-| `MAX_SESSIONS` | 默认 8 个并发 ACP 子进程；客户端窗口更多时可调大 `maxSessions`，或靠 `sessionTtlMs` 让空闲会话过期 |
+| `MAX_SESSIONS` | 默认 8 个并发 ACP 子进程；客户端窗口更多时可调大 `maxSessions`，或调整 `parkedTtlMs` / `parkedEvictAfterMs` 回收遗弃的工具会话；普通空闲会话仍用 `sessionTtlMs` |
 | `/billing/budget` 403 | 缺少组织用量权限时的预期行为，卡片只显示套餐 |
 | 429 | 走 Magpie 自己的重试语义，插件不发明冷却 |
 | 499 / 会话中断 | 客户端主动取消或其自身超时（网关日志里多数 <200ms 撤回，上游看不到原因）；v0.1.3 起不再杀 ACP 子进程，重试在温热会话上续跑 |
