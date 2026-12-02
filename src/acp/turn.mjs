@@ -13,6 +13,12 @@ export const DEFAULT_SESSION_TTL_MS = 10 * 60 * 1_000
 export const DEFAULT_PARKED_TTL_MS = 30 * 60 * 1_000
 export const DEFAULT_PARKED_EVICT_MS = 5 * 60 * 1_000
 export const DEFAULT_SWEEP_MS = 60_000
+// When the client disconnects and the abort never reaches the bridge, the
+// unsettled turn's consumer loop is frozen (nobody pulls the stream), so the
+// first-output/idle timeouts inside the generator never fire and the session
+// pins its child forever. Past this age such a turn is treated as orphaned and
+// reclaimed by the sweeper / evictor.
+export const DEFAULT_ORPHAN_TURN_MS = 10 * 60 * 1_000
 export const DEFAULT_RELAY_MS = 45_000
 export const DEFAULT_CANCEL_SETTLE_MS = 5_000
 export const DEFAULT_MAX_SESSIONS = 8
@@ -140,6 +146,8 @@ export class Turn {
     this.contextTokens = undefined
     this.steps = undefined
     this.aborted = false
+    // Orphan detection: when this turn was opened.
+    this.startedAt = Date.now()
   }
 
   park(name, args) {

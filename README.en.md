@@ -110,6 +110,7 @@ How the bridge works:
 | `sessionTtlMs` | 600000 | idle session expiry |
 | `parkedTtlMs` | 1800000 | maximum wait for client tool results before recycling the child |
 | `parkedEvictAfterMs` | 300000 | when full with no idle session, evict the longest-parked tool session past this grace period |
+| `orphanTurnMs` | 600000 | when a client disconnects without the abort reaching the bridge, the unsettled turn's consumer loop freezes (nobody pulls the stream, so the first-output/idle timeouts never fire); reclaim it once both the turn age and the conversation idle time pass this limit |
 | `sweepIntervalMs` | 60000 | session-reclamation sweep interval |
 | `sessionsDir` | derived from the key hash | ACP session storage base directory; the actual root is derived per key as `<base>/<keyId>/sessions` (default `~/.magpie-mistral-pool/<keyId>/sessions`); it determines the plugin paths inside the system prompt, so keep it stable |
 | `sessionRetentionDays` | 30 | prune stored sessions whose mtime is older than N days (`0` disables) |

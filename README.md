@@ -108,6 +108,7 @@ vibe-acp --version
 | `sessionTtlMs` | 600000 | 会话空闲多久回收 |
 | `parkedTtlMs` | 1800000 | 等待客户端工具结果的最长时间；超过后回收子进程 |
 | `parkedEvictAfterMs` | 300000 | 槽位全满且没有空闲会话时，可淘汰等待超过该时长的最老工具会话 |
+| `orphanTurnMs` | 600000 | 客户端断开但取消未传导时，未结算 turn 的消费循环冻结（流无人拉取，首字/空闲超时失效），按 turn 年龄+会话闲置双超时判定孤儿并回收 |
 | `sweepIntervalMs` | 60000 | 会话回收扫描间隔 |
 | `sessionsDir` | 按 key 哈希派生 | ACP 会话存储基目录，实际存储根为 `<基目录>/<keyId>/sessions`（默认 `~/.magpie-mistral-pool/<keyId>/sessions`）；它决定系统提示词里的插件路径，运行期间保持稳定 |
 | `sessionRetentionDays` | 30 | 会话存储按 mtime 清理超过 N 天的历史条目（0 关闭） |

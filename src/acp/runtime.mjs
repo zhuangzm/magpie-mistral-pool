@@ -51,6 +51,7 @@ import {
   DEFAULT_CANCEL_SETTLE_MS,
   DEFAULT_FIRST_OUTPUT_MS,
   DEFAULT_MAX_SESSIONS,
+  DEFAULT_ORPHAN_TURN_MS,
   DEFAULT_PARKED_EVICT_MS,
   DEFAULT_PARKED_TTL_MS,
   DEFAULT_SWEEP_MS,
@@ -1021,6 +1022,15 @@ export class AcpBridge {
     const parkedTtl = Number(this.options.parkedTtlMs) > 0 ? Number(this.options.parkedTtlMs) : DEFAULT_PARKED_TTL_MS
     const now = Date.now()
     for (const [key, conv] of this.conversations) {
+      // A client that disconnected without the abort reaching the bridge
+      // freezes the turn's consumer loop: nobody pulls the stream, so the
+      // first-output/idle timeouts inside the generator never fire. Reclaim
+      // such turns by age instead of skipping them forever.
+      if (this.#isOrphan(conv, now)) {
+        this.#reset(conv)
+        this.conversations.delete(key)
+        continue
+      }
       if (conv.turn?.pendingCalls.size > 0) {
         if (now - this.#parkedSince(conv) <= parkedTtl) continue
         this.#reclaimParked(conv, 'expired', now)
@@ -1034,6 +1044,23 @@ export class AcpBridge {
       }
     }
     this.#maybePruneSessions()
+  }
+
+  #orphanMs() {
+    return Number(this.options.orphanTurnMs) > 0 ? Number(this.options.orphanTurnMs) : DEFAULT_ORPHAN_TURN_MS
+  }
+
+  // An orphaned turn: not settled and not finished (parked calls go through
+  // the parkedTtl path instead), with both the turn age and the conversation
+  // idle time past orphanTurnMs. A live round trip refreshes lastUsed and
+  // consumes the turn on every request, so this only matches conversations
+  // whose client is gone (disconnect with the abort never delivered).
+  #isOrphan(conv, now) {
+    const turn = conv.turn
+    if (!turn || turn.pendingCalls.size > 0) return false
+    if (turn.settled || turn.finished) return false
+    const limit = this.#orphanMs()
+    return now - (turn.startedAt ?? 0) > limit && now - conv.lastUsed > limit
   }
 
   #maybePruneSessions() {
@@ -1094,7 +1121,13 @@ export class AcpBridge {
         if (now - since >= grace && (!parked || since < this.#parkedSince(parked))) parked = conv
         continue
       }
-      if (conv.turn && !conv.turn.settled && !conv.turn.finished) continue
+      // A busy-but-orphaned session may also be evicted; otherwise a full
+      // bridge of frozen turns can never free a slot.
+      if (conv.turn && !conv.turn.settled && !conv.turn.finished) {
+        if (!this.#isOrphan(conv, now)) continue
+        if (!best || conv.lastUsed < best.lastUsed) best = conv
+        continue
+      }
       if (!best || conv.lastUsed < best.lastUsed) best = conv
     }
     if (best) {
