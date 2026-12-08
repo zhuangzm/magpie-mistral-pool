@@ -1905,6 +1905,56 @@ test('a toolset and effort change together still lands the new effort', async ()
   }
 })
 
+test('a toolset swap still lands an effort that was tuned in place earlier', async () => {
+  const acp = capable()
+  try {
+    const first = await acp.fetch('https://api.mistral.ai/v1/chat/completions', request({
+      session: 'swap-retune-1',
+      payload: payload({ messages: [{ role: 'user', content: 'hello' }], tools: [toolNamed('read')] }),
+    }))
+    assert.equal(first.status, 200)
+    assert.match(await first.text(), /ok:turn=1:effort=high:sess=1:replay=0/)
+
+    // Turn 2 tunes the live session down to low without touching the tools.
+    const second = await acp.fetch('https://api.mistral.ai/v1/chat/completions', request({
+      session: 'swap-retune-1',
+      payload: payload({
+        reasoning_effort: 'low',
+        tools: [toolNamed('read')],
+        messages: [
+          { role: 'user', content: 'hello' },
+          { role: 'assistant', content: 'ok:turn=1' },
+          { role: 'user', content: 'retune in place' },
+        ],
+      }),
+    }))
+    assert.equal(second.status, 200)
+    assert.match(await second.text(), /ok:turn=2:effort=low:sess=1:replay=0/)
+
+    // Turn 3 swaps the toolset at the same low effort; the replacement
+    // session inherits the spawn-time high, so the swap must retune it even
+    // though the request's effort equals the one already tuned in place.
+    const third = await acp.fetch('https://api.mistral.ai/v1/chat/completions', request({
+      session: 'swap-retune-1',
+      payload: payload({
+        reasoning_effort: 'low',
+        tools: [toolNamed('write')],
+        messages: [
+          { role: 'user', content: 'hello' },
+          { role: 'assistant', content: 'ok:turn=1' },
+          { role: 'user', content: 'retune in place' },
+          { role: 'assistant', content: 'ok:turn=2' },
+          { role: 'user', content: 'new tools at the same effort' },
+        ],
+      }),
+    }))
+    assert.equal(third.status, 200)
+    assert.match(await third.text(), /ok:turn=3:effort=low:sess=2:replay=1/)
+  } finally {
+    await acp.dispose()
+  }
+})
+
 test('a child without session capabilities keeps reshaping on a change', async () => {
   const acp = bridge({ vibeAcpArgs: [fake, '--thinking=off,low,high,max'] })
   try {
@@ -2160,6 +2210,56 @@ test('a loaded session re-registers the tools on the recycled bridge', async () 
     const text = await res2.text()
     assert.match(text, /"finish_reason":"tool_calls"/)
     assert.match(text, /"name":"read"/)
+  } finally {
+    await acp.dispose()
+  }
+})
+
+test('a loaded session keeps its toolset, so an unchanged follow-up never swaps', async () => {
+  const base = loadableBase()
+  const first = loadable(base)
+  const r1 = await first.fetch('https://api.mistral.ai/v1/chat/completions', request({
+    session: 'tools-keep-1',
+    payload: payload({ tools: [toolNamed('read')], messages: [{ role: 'user', content: 'hello' }] }),
+  }))
+  await r1.text()
+  await first.dispose()
+
+  const acp = loadable(base)
+  try {
+    const res = await acp.fetch('https://api.mistral.ai/v1/chat/completions', request({
+      session: 'tools-keep-1',
+      payload: payload({
+        tools: [toolNamed('read')],
+        messages: [
+          { role: 'user', content: 'hello' },
+          { role: 'assistant', content: 'ok:turn=1' },
+          { role: 'user', content: 'welcome back' },
+        ],
+      }),
+    }))
+    assert.equal(res.status, 200)
+    assert.match(await res.text(), /sess=0:replay=0/)
+    // The resumed conversation already carries the request toolset; an
+    // unchanged follow-up must neither swap nor replay.
+    const conv = [...acp.conversations.values()][0]
+    assert.deepEqual(conv.tools.map((tool) => tool.name), ['read'])
+
+    const next = await acp.fetch('https://api.mistral.ai/v1/chat/completions', request({
+      session: 'tools-keep-1',
+      payload: payload({
+        tools: [toolNamed('read')],
+        messages: [
+          { role: 'user', content: 'hello' },
+          { role: 'assistant', content: 'ok:turn=1' },
+          { role: 'user', content: 'welcome back' },
+          { role: 'assistant', content: 'ok:turn=2' },
+          { role: 'user', content: 'same tools again' },
+        ],
+      }),
+    }))
+    assert.equal(next.status, 200)
+    assert.match(await next.text(), /ok:turn=2:effort=high:sess=0:replay=0/)
   } finally {
     await acp.dispose()
   }

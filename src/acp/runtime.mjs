@@ -647,6 +647,10 @@ export class AcpBridge {
         : undefined
       conv.model = model
       conv.effort = effort
+      // The child's spawn-time TOML effort is what every session it later
+      // creates inherits; a swap retunes against this baseline, not against
+      // the last request's effort, which may have been tuned in place.
+      conv.spawnEffort = effort
       // A recycled bridge knows which persisted session this conversation
       // used; resuming it keeps the prefix cache warm without a full replay.
       const reloaded = await this.#loadPersistedSession(conv, {
@@ -750,7 +754,8 @@ export class AcpBridge {
   }
 
   #catalogWaitMs() {
-    return Number(this.options.catalogWaitMs) > 0 ? Number(this.options.catalogWaitMs) : DEFAULT_CATALOG_WAIT_MS
+    const configured = Number(this.options.catalogWaitMs)
+    return Number.isFinite(configured) && configured >= 0 ? configured : DEFAULT_CATALOG_WAIT_MS
   }
 
   async #catalogOnDisk(vibeHome) {
@@ -802,7 +807,7 @@ export class AcpBridge {
       this.#noteConfigOptions(conv, created.configOptions)
       // The new session inherits the spawn-time thinking level, so a request
       // that changed tools and effort together still needs the retune here.
-      if (conv.effort !== effort && this.#thinkingOptionOffered(conv)) {
+      if (conv.spawnEffort !== effort && this.#thinkingOptionOffered(conv)) {
         await this.#setEffort(conv, effort, signal)
       }
     } catch (error) {

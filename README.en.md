@@ -128,7 +128,7 @@ How the bridge works:
 | `maxImageBytes` | 8388608 | total base64 byte cap across all inline images in one request (8 MiB); over it the request fails with 413 instead of dropping images silently |
 | `maxTotalBytes` | 12582912 (+65536) | hard cap on replay text plus images combined, defaulting to `maxReplayBytes + maxImageBytes + 64 KiB`; skipped when a request carries no images so plain text never trips the boundary |
 | `firstOutputMs` | 720000 | first-byte budget |
-| `catalogWaitMs` | 15000 | window to wait for vibe-acp's account catalog download when `session/new` offers no thinking levels; a `session/update` push or the catalog cache landing ends it early, and a timeout silently keeps the static level table (no error, no retry) |
+| `catalogWaitMs` | 15000 | window to wait for vibe-acp's account catalog download when `session/new` offers no thinking levels; a `session/update` push or the catalog cache landing ends it early, and a timeout silently keeps the static level table (no error, no retry); `0` disables the wait, and negative or invalid values fall back to the default |
 | `idleMs` | 300000 | idle budget between stream chunks |
 | `includeApiSurface` | `false` | also expose `codestral` / `ministral` / `pixtral`; also togglable live via the Magpie panel's `Show API-surface models` option |
 | `contextShaping` | `true` | advertise the window Vibe actually compacts at (threshold minus 16K, capped at 10% for small windows) for `auto`/`acp`; `direct` always keeps the raw window, and `false` reverts every engine |
