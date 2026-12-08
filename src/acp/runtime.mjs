@@ -6,8 +6,9 @@
 import { spawn } from 'node:child_process'
 import { createHash, randomBytes } from 'node:crypto'
 import { mkdirSync, mkdtempSync } from 'node:fs'
+import { readFile, rename, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { JsonRpcPeer } from './jsonrpc.mjs'
 import { McpBridge } from './mcp.mjs'
 import {
@@ -101,6 +102,10 @@ function mergeUsage(streamed, result) {
 }
 
 export class AcpBridge {
+  // Serializes session-map writes so concurrent conversations cannot drop
+  // each other's entries in a read-modify-rename race.
+  #mapWrites = Promise.resolve()
+
   constructor({ apiKey, options = {}, log } = {}) {
     this.apiKey = apiKey
     this.options = options
@@ -112,6 +117,11 @@ export class AcpBridge {
     const keyId = createHash('sha256').update(String(apiKey ?? '')).digest('hex')
     this.serverName = `magpie_${keyId.slice(0, 8)}`
     this.sessionsDir = stableSessionsDir(apiKey, String(options.sessionsDir || '').trim() || undefined)
+    // Bridge recycles lose every in-memory sessionId; this per-key map is the
+    // memory that survives them so a fresh child can session/load instead of
+    // replaying the whole transcript. It lives next to the sessions dir, never
+    // inside vibe's own save_dir.
+    this.mapPath = join(dirname(this.sessionsDir), 'session-map.json')
     this.conversations = new Map()
     this.mutexes = new Map()
     this.activeRequests = 0
@@ -188,7 +198,14 @@ export class AcpBridge {
     unregisterLive(this)
     for (const conv of [...this.conversations.values()]) this.#reset(conv)
     this.conversations.clear()
+    await this.#mapWrites
     await this.bridge.close().catch(() => undefined)
+  }
+
+  // Wait for the queued session-map writes to reach the disk. Teardown and
+  // the tests use this so a read right after a settled turn sees the entry.
+  async syncSessionMap() {
+    await this.#mapWrites
   }
 
   /**
@@ -309,9 +326,24 @@ export class AcpBridge {
       }
       if (plan.rebuild || !conv.alive) {
         this.#reset(conv)
-        await this.#open(conv, { model, effort, levels, tools: request.tools, signal })
-        plan = { rebuild: true, ...trailingSplit(split.messages) }
-        conv.fingerprint = fingerprint
+        // #open may resume the persisted session instead of creating one; a
+        // resume continues where the old session left off, everything else
+        // replays the whole transcript from scratch.
+        const reloaded = await this.#open(conv, {
+          model,
+          effort,
+          levels,
+          tools: request.tools,
+          messages: split.messages,
+          fingerprint,
+          signal,
+        })
+        if (reloaded) {
+          plan = this.#planPrompt(conv, fingerprint, split.messages)
+        } else {
+          plan = { rebuild: true, ...trailingSplit(split.messages) }
+          conv.fingerprint = fingerprint
+        }
       }
 
       if (plan.softRebuild) {
@@ -486,7 +518,7 @@ export class AcpBridge {
     return { rebuild: true, ...trailingSplit(messages) }
   }
 
-  async #open(conv, { model, effort, levels, tools, signal }) {
+  async #open(conv, { model, effort, levels, tools, messages, fingerprint, signal }) {
     throwIfAborted(signal)
     const maxSessions = Number(this.options.maxSessions) > 0 ? Number(this.options.maxSessions) : DEFAULT_MAX_SESSIONS
     if (this.#liveCount() >= maxSessions && !this.#evictIdle()) {
@@ -572,6 +604,13 @@ export class AcpBridge {
             ) {
               this.#noteConfigOptions(conv, update.configOptions)
             }
+            // session/load replays the whole history before the first prompt
+            // of a recycled conversation; there is no turn yet, so a one-shot
+            // harvester captures the replay's cumulative usage_update to seed
+            // the per-turn baseline.
+            if (update?.sessionUpdate === 'usage_update' && typeof conv.loadHarvest === 'function') {
+              conv.loadHarvest(update)
+            }
             if (conv.turn) conv.turn.onUpdate(update)
           }
         },
@@ -601,6 +640,23 @@ export class AcpBridge {
       conv.capabilities = initialized?.agentCapabilities && typeof initialized.agentCapabilities === 'object'
         ? initialized.agentCapabilities
         : undefined
+      conv.model = model
+      conv.effort = effort
+      // A recycled bridge knows which persisted session this conversation
+      // used; resuming it keeps the prefix cache warm without a full replay.
+      const reloaded = await this.#loadPersistedSession(conv, {
+        workDir,
+        tools,
+        messages,
+        fingerprint,
+        secret,
+        signal,
+      })
+      if (reloaded) {
+        conv.alive = true
+        scheduleOrphanRunnerCleanup()
+        return true
+      }
       const created = await peer.request('session/new', {
         cwd: workDir,
         mcpServers: tools.length > 0 ? [{
@@ -614,11 +670,10 @@ export class AcpBridge {
         throw new AcpError('vibe-acp session/new returned no sessionId', 'PROVIDER_ERROR', 502)
       }
       conv.sessionId = created.sessionId
-      conv.model = model
-      conv.effort = effort
       this.#noteConfigOptions(conv, created.configOptions)
       conv.alive = true
       scheduleOrphanRunnerCleanup()
+      return false
     } catch (error) {
       this.#reset(conv)
       if (spawnError && (spawnError.code === 'ENOENT' || spawnError.code === 'EACCES')) {
@@ -725,6 +780,175 @@ export class AcpBridge {
     }, { signal, timeoutMs: 10_000 })
     if (Array.isArray(response?.configOptions)) this.#noteConfigOptions(conv, response.configOptions)
     conv.effort = effort
+  }
+
+  // ---- persisted session map -------------------------------------------------
+  // A recycled bridge (idle TTL, LRU, 401) loses every in-memory sessionId,
+  // so the next request used to replay the whole transcript — which a long one
+  // cannot even fit into the replay budget. vibe-acp keeps the sessions on
+  // disk, so a per-key map of conversationKey -> { sessionId, fingerprint,
+  // digests } lets the replacement child resume with session/load. The client
+  // transcript stays authoritative: a mismatched prefix or fingerprint falls
+  // back to a full rebuild, exactly like today.
+
+  #rememberSession(conv) {
+    if (!conv.sessionId || !Array.isArray(conv.knownDigests) || !conv.fingerprint) return
+    const entry = {
+      sessionId: conv.sessionId,
+      fingerprint: conv.fingerprint,
+      digests: conv.knownDigests,
+      updatedAt: Date.now(),
+    }
+    this.#queueMapWrite((map) => {
+      map[conv.key] = entry
+    })
+  }
+
+  #forgetSession(key) {
+    this.#queueMapWrite((map) => {
+      delete map[key]
+    })
+  }
+
+  #queueMapWrite(mutate) {
+    // One bridge serves many conversationKeys at once, so a plain
+    // read-modify-rename could drop a concurrent entry. Writes serialize on a
+    // per-bridge queue and re-read the file inside it; a failed write only
+    // logs — it must never block or fail the chat it settles.
+    this.#mapWrites = this.#mapWrites.then(async () => {
+      try {
+        const map = await this.#readSessionMap()
+        mutate(map)
+        await this.#writeSessionMap(this.#pruneSessionMap(map))
+      } catch (error) {
+        this.log?.('debug', `session map write failed: ${error?.message ?? String(error)}`)
+      }
+    })
+    return this.#mapWrites
+  }
+
+  async #readSessionMap() {
+    try {
+      const raw = await readFile(this.mapPath, 'utf8')
+      const parsed = JSON.parse(raw)
+      return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {}
+    } catch (error) {
+      if (error?.code !== 'ENOENT') {
+        this.log?.('debug', `session map read failed: ${error?.message ?? String(error)}`)
+      }
+      return {}
+    }
+  }
+
+  async #writeSessionMap(map) {
+    mkdirSync(dirname(this.mapPath), { recursive: true })
+    const staging = `${this.mapPath}.${randomBytes(6).toString('hex')}.tmp`
+    await writeFile(staging, `${JSON.stringify(map)}\n`, 'utf8')
+    await rename(staging, this.mapPath)
+  }
+
+  #pruneSessionMap(map) {
+    const days = this.#sessionRetentionDays()
+    if (!(days > 0)) return map
+    const cutoff = Date.now() - days * 24 * 60 * 60 * 1_000
+    for (const [key, entry] of Object.entries(map)) {
+      if (!entry || typeof entry !== 'object' || typeof entry.updatedAt !== 'number' || entry.updatedAt < cutoff) {
+        delete map[key]
+      }
+    }
+    return map
+  }
+
+  async #mapEntry(key) {
+    await this.#mapWrites
+    const entry = (await this.#readSessionMap())[key]
+    if (!entry || typeof entry !== 'object') return undefined
+    if (typeof entry.sessionId !== 'string' || !entry.sessionId) return undefined
+    if (typeof entry.fingerprint !== 'string' || !entry.fingerprint) return undefined
+    if (!Array.isArray(entry.digests) || entry.digests.some((digest) => typeof digest !== 'string')) return undefined
+    return entry
+  }
+
+  // Only a matching prefix of the client transcript may resume, and only when
+  // what is new is plain user input. A tool-call turn hanging on the old
+  // session, an edited or compacted history, or a duplicate with nothing new
+  // cannot be served by session/load and rebuilds instead.
+  #loadDelta(entry, messages) {
+    if (!historyPrefixIntact(entry.digests, messages)) return undefined
+    let rest = messages.slice(entry.digests.length)
+    while (rest.length > 0 && rest[0]?.role === 'assistant') rest = rest.slice(1)
+    if (rest.length === 0) return undefined
+    if (rest.some((message) => message?.role !== 'user' && message?.role !== 'developer')) return undefined
+    return rest
+  }
+
+  #isSessionNotFound(error) {
+    const rpc = error?.rpc
+    if (!rpc || rpc.code !== -32602) return false
+    const data = rpc.data && typeof rpc.data === 'object' ? rpc.data : undefined
+    if (data && typeof data.session_id === 'string') return true
+    return /session not found/i.test(String(rpc.message ?? ''))
+  }
+
+  async #loadPersistedSession(conv, { workDir, tools, messages, fingerprint, secret, signal }) {
+    if (conv.capabilities?.loadSession !== true) return false
+    if (conv.sessionId) return false
+    const entry = await this.#mapEntry(conv.key)
+    if (!entry || entry.fingerprint !== fingerprint) return false
+    if (!this.#loadDelta(entry, messages)) return false
+    let lastMeta
+    conv.loadHarvest = (update) => {
+      const meta = update?._meta
+      if (meta && typeof meta === 'object') lastMeta = meta
+    }
+    let loaded
+    try {
+      loaded = await conv.peer.request('session/load', {
+        cwd: workDir,
+        sessionId: entry.sessionId,
+        mcpServers: tools.length > 0 ? [{
+          type: 'http',
+          name: conv.serverName,
+          url: `${this.bridge.url}/${conv.tenantKey}`,
+          headers: [{ name: 'Authorization', value: `Bearer ${secret}` }],
+        }] : [],
+      }, { signal, timeoutMs: 25_000 })
+    } catch (error) {
+      if (signal?.aborted || error?.code === 'ABORTED') throw error
+      if (this.#isSessionNotFound(error)) {
+        // The session file is gone (retention sweep, another account); drop
+        // the stale mapping so later requests stop trying to resume it.
+        this.#forgetSession(conv.key)
+      }
+      this.log?.('debug', `session/load fell back to a fresh session: ${error?.message ?? String(error)}`)
+      return false
+    } finally {
+      conv.loadHarvest = undefined
+    }
+    // session/load replays the whole history into its cumulative totals; the
+    // last usage_update of the replay is the baseline the next turn diffs
+    // against. Without it a zero baseline would bill the entire loaded
+    // history as this one turn's prompt tokens.
+    const base = {
+      inputTokens: Number(lastMeta?.promptTokens),
+      outputTokens: Number(lastMeta?.completionTokens),
+      cachedReadTokens: Number(lastMeta?.cachedTokens),
+      steps: Number(lastMeta?.steps),
+    }
+    const usable = loaded && typeof loaded === 'object'
+      && [base.inputTokens, base.outputTokens, base.cachedReadTokens, base.steps]
+        .every((value) => Number.isFinite(value) && value >= 0)
+    if (!usable) {
+      this.log?.('debug', 'session/load reported no cumulative usage; falling back to a fresh session')
+      return false
+    }
+    conv.sessionId = entry.sessionId
+    conv.knownDigests = entry.digests
+    conv.fingerprint = fingerprint
+    conv.reportedUsage = base
+    this.#noteConfigOptions(conv, loaded?.configOptions)
+    this.log?.('debug', `resumed persisted Vibe session ${conv.tag} via session/load`)
+    return true
   }
 
   // Only transport-level breakage makes the child unusable. Upstream and
@@ -1128,6 +1352,7 @@ export class AcpBridge {
           return
         } else if (event.kind === 'done') {
           turn.finished = true
+          this.#rememberSession(conv)
           const reason = event.result?.stopReason ?? 'end_turn'
           const finalUsage = this.#takeTurnUsage(
             conv,
@@ -1180,6 +1405,7 @@ export class AcpBridge {
         return { text, reasoning, toolCalls, park: true, usage: this.#takeTurnUsage(conv, turn, turn.usage) }
       } else if (event.kind === 'done') {
         turn.finished = true
+        this.#rememberSession(conv)
         usage = this.#takeTurnUsage(conv, turn, mergeUsage(turn.usage, event.result?.usage))
         return { text, reasoning, toolCalls, park: false, usage }
       } else if (event.kind === 'error') {
@@ -1192,6 +1418,7 @@ export class AcpBridge {
   #reset(conv) {
     conv.turn?.abandon('The ACP session was reset.')
     conv.turn = undefined
+    conv.loadHarvest = undefined
     conv.activePrompt = undefined
     conv.alive = false
     conv.opening = false
@@ -1288,12 +1515,7 @@ export class AcpBridge {
     if (now - this.lastPrune < 60 * 60 * 1_000) return
     this.lastPrune = now
     this.pruneInFlight = true
-    const retentionDays = this.options.sessionRetentionDays === undefined
-      || this.options.sessionRetentionDays === null
-      || (typeof this.options.sessionRetentionDays === 'string' && this.options.sessionRetentionDays.trim() === '')
-      ? 30
-      : Number(this.options.sessionRetentionDays)
-    const days = Number.isFinite(retentionDays) || retentionDays === Infinity ? retentionDays : 30
+    const days = this.#sessionRetentionDays()
     const maxEntriesRaw = this.options.maxSavedSessions === undefined
       || this.options.maxSavedSessions === null
       || (typeof this.options.maxSavedSessions === 'string' && this.options.maxSavedSessions.trim() === '')
@@ -1306,6 +1528,13 @@ export class AcpBridge {
       .finally(() => {
         this.pruneInFlight = false
       })
+  }
+
+  #sessionRetentionDays() {
+    const raw = this.options.sessionRetentionDays
+    if (raw === undefined || raw === null || (typeof raw === 'string' && raw.trim() === '')) return 30
+    const value = Number(raw)
+    return Number.isFinite(value) || value === Infinity ? value : 30
   }
 
   #liveCount() {

@@ -1933,3 +1933,293 @@ test('a swapped session bills its first turn from a zero baseline', async () => 
     await acp.dispose()
   }
 })
+
+// ---- persisted session resume (session/load) -------------------------------
+
+const loadableBase = () => mkdtempSync(join(tmpdir(), 'magpie-acp-load-'))
+
+function loadable(base) {
+  return bridge({
+    sessionsDir: base,
+    vibeAcpArgs: [fake, '--capabilities=full', '--thinking=off,low,high,max', `--session-store=${join(base, 'store.json')}`],
+  })
+}
+
+test('a recycled bridge resumes the persisted session instead of replaying', async () => {
+  const base = loadableBase()
+  const first = loadable(base)
+  const r1 = await first.fetch('https://api.mistral.ai/v1/chat/completions', request({
+    session: 'resume-1',
+    payload: payload({ messages: [{ role: 'user', content: 'hello' }] }),
+  }))
+  await r1.text()
+  await first.dispose()
+
+  const acp = loadable(base)
+  try {
+    const res = await acp.fetch('https://api.mistral.ai/v1/chat/completions', request({
+      session: 'resume-1',
+      payload: payload({
+        messages: [
+          { role: 'user', content: 'hello' },
+          { role: 'assistant', content: 'ok:turn=1' },
+          { role: 'user', content: 'the second question' },
+        ],
+      }),
+    }))
+    assert.equal(res.status, 200)
+    const text = await res.text()
+    // sess=0: the fresh child loaded the persisted session and never called
+    // session/new; replay=0 means no soft-rebuild replay either. The echo only
+    // carries the last prompt line, which is toPromptBlocks' closing tag here,
+    // so the message itself is covered by the delta unit tests below.
+    assert.match(text, /ok:turn=1:effort=high:sess=0:replay=0:body=/)
+    // The loaded history seeded the cumulative baseline, so this turn bills
+    // only its own delta instead of the whole replayed session.
+    assert.match(text, /"prompt_tokens":50/)
+    assert.match(text, /"completion_tokens":2/)
+    // The replay notifications never leak into the answer.
+    assert.doesNotMatch(text, /replayed:history/)
+  } finally {
+    await acp.dispose()
+  }
+})
+
+test('a mismatched transcript prefix rebuilds and keeps the map entry', async () => {
+  const base = loadableBase()
+  const first = loadable(base)
+  const r1 = await first.fetch('https://api.mistral.ai/v1/chat/completions', request({
+    session: 'mismatch-1',
+    payload: payload({ messages: [{ role: 'user', content: 'hello' }] }),
+  }))
+  await r1.text()
+  await first.dispose()
+
+  const acp = loadable(base)
+  try {
+    const res = await acp.fetch('https://api.mistral.ai/v1/chat/completions', request({
+      session: 'mismatch-1',
+      payload: payload({ messages: [{ role: 'user', content: 'a rewritten first message' }] }),
+    }))
+    assert.equal(res.status, 200)
+    // The client transcript is authoritative: a mismatched prefix must not
+    // resume the persisted session.
+    assert.match(await res.text(), /sess=1/)
+    await acp.syncSessionMap()
+    const map = JSON.parse(readFileSync(acp.mapPath, 'utf8'))
+    assert.ok(map['s:mismatch-1:plain'])
+    assert.ok(Array.isArray(map['s:mismatch-1:plain'].digests))
+  } finally {
+    await acp.dispose()
+  }
+})
+
+test('a not-found persisted session drops its map entry and rebuilds', async () => {
+  const base = loadableBase()
+  const first = loadable(base)
+  const r1 = await first.fetch('https://api.mistral.ai/v1/chat/completions', request({
+    session: 'gone-1',
+    payload: payload({ messages: [{ role: 'user', content: 'hello' }] }),
+  }))
+  await r1.text()
+  await first.dispose()
+  // The vibe session file was swept while the bridge was down.
+  writeFileSync(join(base, 'store.json'), JSON.stringify({ ids: [] }))
+
+  const acp = loadable(base)
+  try {
+    await assert.rejects(() => acp.fetch('https://api.mistral.ai/v1/chat/completions', request({
+      session: 'gone-1',
+      payload: payload({
+        messages: [
+          { role: 'user', content: 'hello' },
+          { role: 'assistant', content: 'ok:turn=1' },
+          { role: 'user', content: 'TRIGGER_402' },
+        ],
+      }),
+    })))
+    // The failed turn never settles, so only the load's own deletion is left:
+    // the stale mapping is gone instead of being retried forever.
+    await acp.syncSessionMap()
+    const map = JSON.parse(readFileSync(acp.mapPath, 'utf8'))
+    assert.equal(map['s:gone-1:plain'], undefined)
+  } finally {
+    await acp.dispose()
+  }
+})
+
+test('a bridge without the load capability keeps building fresh sessions', async () => {
+  const base = loadableBase()
+  const first = loadable(base)
+  const r1 = await first.fetch('https://api.mistral.ai/v1/chat/completions', request({
+    session: 'nocap-1',
+    payload: payload({ messages: [{ role: 'user', content: 'hello' }] }),
+  }))
+  await r1.text()
+  await first.dispose()
+
+  // The store still knows the session, so only the capability gate can keep
+  // this from loading: sess=1 proves a fresh session/new ran.
+  const acp = bridge({
+    sessionsDir: base,
+    vibeAcpArgs: [fake, `--session-store=${join(base, 'store.json')}`],
+  })
+  try {
+    const res = await acp.fetch('https://api.mistral.ai/v1/chat/completions', request({
+      session: 'nocap-1',
+      payload: payload({
+        messages: [
+          { role: 'user', content: 'hello' },
+          { role: 'assistant', content: 'ok:turn=1' },
+          { role: 'user', content: 'still no capability' },
+        ],
+      }),
+    }))
+    assert.equal(res.status, 200)
+    assert.match(await res.text(), /sess=1/)
+  } finally {
+    await acp.dispose()
+  }
+})
+
+test('a loaded session re-registers the tools on the recycled bridge', async () => {
+  const base = loadableBase()
+  const first = loadable(base)
+  const r1 = await first.fetch('https://api.mistral.ai/v1/chat/completions', request({
+    session: 'tools-resume-1',
+    payload: payload({ tools: [toolNamed('read')], messages: [{ role: 'user', content: 'hello' }] }),
+  }))
+  await r1.text()
+  await first.dispose()
+
+  const acp = loadable(base)
+  try {
+    const res = await acp.fetch('https://api.mistral.ai/v1/chat/completions', request({
+      session: 'tools-resume-1',
+      payload: payload({
+        tools: [toolNamed('read')],
+        messages: [
+          { role: 'user', content: 'hello' },
+          { role: 'assistant', content: 'ok:turn=1' },
+          { role: 'user', content: 'now use the tool' },
+        ],
+      }),
+    }))
+    assert.equal(res.status, 200)
+    // The loaded session carried the new bridge's MCP endpoint over.
+    assert.match(await res.text(), /sess=0:replay=0/)
+
+    // The re-registered endpoint must actually route: a tool-call turn parks
+    // on the recycled bridge instead of failing to reach the client.
+    const res2 = await acp.fetch('https://api.mistral.ai/v1/chat/completions', request({
+      session: 'tools-resume-1',
+      payload: payload({
+        tools: [toolNamed('read')],
+        messages: [
+          { role: 'user', content: 'hello' },
+          { role: 'assistant', content: 'ok:turn=1' },
+          { role: 'assistant', content: 'tool please' },
+          { role: 'user', content: 'TRIGGER_TOOL' },
+        ],
+      }),
+    }))
+    assert.equal(res2.status, 200)
+    const text = await res2.text()
+    assert.match(text, /"finish_reason":"tool_calls"/)
+    assert.match(text, /"name":"read"/)
+  } finally {
+    await acp.dispose()
+  }
+})
+
+test('concurrent conversations both land in the session map', async () => {
+  const base = loadableBase()
+  const acp = loadable(base)
+  try {
+    const [one, two] = await Promise.all([
+      acp.fetch('https://api.mistral.ai/v1/chat/completions', request({
+        session: 'par-1',
+        payload: payload(),
+      })),
+      acp.fetch('https://api.mistral.ai/v1/chat/completions', request({
+        session: 'par-2',
+        payload: payload(),
+      })),
+    ])
+    await one.text()
+    await two.text()
+    await acp.syncSessionMap()
+    const map = JSON.parse(readFileSync(acp.mapPath, 'utf8'))
+    // The serialized read-modify-write must not drop one conversation's
+    // entry while settling the other's.
+    assert.ok(map['s:par-1:plain']?.digests?.length > 0)
+    assert.ok(map['s:par-2:plain']?.digests?.length > 0)
+  } finally {
+    await acp.dispose()
+  }
+})
+
+test('stale map entries are pruned on the next write', async () => {
+  const base = loadableBase()
+  const acp = loadable(base)
+  try {
+    const first = await acp.fetch('https://api.mistral.ai/v1/chat/completions', request({
+      session: 'stale-1',
+      payload: payload(),
+    }))
+    await first.text()
+    await acp.syncSessionMap()
+    const aged = JSON.parse(readFileSync(acp.mapPath, 'utf8'))
+    aged['s:stale-1:plain'].updatedAt = Date.now() - 31 * 24 * 60 * 60 * 1_000
+    writeFileSync(acp.mapPath, JSON.stringify(aged))
+
+    const second = await acp.fetch('https://api.mistral.ai/v1/chat/completions', request({
+      session: 'stale-2',
+      payload: payload(),
+    }))
+    await second.text()
+    await acp.syncSessionMap()
+    const map = JSON.parse(readFileSync(acp.mapPath, 'utf8'))
+    assert.equal(map['s:stale-1:plain'], undefined)
+    assert.ok(map['s:stale-2:plain']?.digests?.length > 0)
+  } finally {
+    await acp.dispose()
+  }
+})
+
+test('a changed system prompt does not resume the persisted session', async () => {
+  const base = loadableBase()
+  const first = loadable(base)
+  const r1 = await first.fetch('https://api.mistral.ai/v1/chat/completions', request({
+    session: 'fp-1',
+    payload: payload({
+      messages: [
+        { role: 'system', content: 'be brief' },
+        { role: 'user', content: 'hello' },
+      ],
+    }),
+  }))
+  await r1.text()
+  await first.dispose()
+
+  const acp = loadable(base)
+  try {
+    const res = await acp.fetch('https://api.mistral.ai/v1/chat/completions', request({
+      session: 'fp-1',
+      payload: payload({
+        messages: [
+          { role: 'system', content: 'be verbose' },
+          { role: 'user', content: 'hello' },
+          { role: 'assistant', content: 'ok:turn=1' },
+          { role: 'user', content: 'same session, new shape' },
+        ],
+      }),
+    }))
+    assert.equal(res.status, 200)
+    // The persisted session was shaped for another system prompt; the load
+    // must not splice a different conversation onto it.
+    assert.match(await res.text(), /sess=1/)
+  } finally {
+    await acp.dispose()
+  }
+})

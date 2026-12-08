@@ -2,7 +2,7 @@
 // Minimal scriptable ACP agent for the bridge tests. Speaks the same
 // newline-delimited JSON-RPC and Streamable-HTTP MCP subset as vibe-acp.
 
-import { readFileSync } from 'node:fs'
+import { readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 if (process.argv.includes('--version')) {
@@ -30,6 +30,9 @@ const thinkingLevels = thinkingFlag
   ? thinkingFlag.split('=').slice(1).join('=').split(',').map((value) => value.trim()).filter(Boolean)
   : null
 const fullCapabilities = process.argv.includes('--capabilities=full')
+const sessionStoreFlag = process.argv.find((arg) => arg.startsWith('--session-store='))
+const sessionStorePath = sessionStoreFlag ? sessionStoreFlag.split('=').slice(1).join('=') : null
+let loadedUsage = null
 
 function send(value) {
   stdout.write(`${JSON.stringify({ jsonrpc: '2.0', ...value })}\n`)
@@ -54,6 +57,30 @@ function notifyUsage(contextTokens) {
       },
     },
   })
+}
+
+// session/load tests: which session ids a previous child persisted. Without
+// a store path a load is always "not found" — the honest answer for a child
+// that never persisted anything.
+function readSessionStore() {
+  if (!sessionStorePath) return { ids: [] }
+  try {
+    const parsed = JSON.parse(readFileSync(sessionStorePath, 'utf8'))
+    return parsed && Array.isArray(parsed.ids) ? parsed : { ids: [] }
+  } catch {
+    return { ids: [] }
+  }
+}
+
+function rememberSessionId(id) {
+  if (!sessionStorePath || !id) return
+  const store = readSessionStore()
+  if (!store.ids.includes(id)) store.ids.push(id)
+  try {
+    writeFileSync(sessionStorePath, JSON.stringify(store))
+  } catch {
+    // best effort
+  }
 }
 
 function request(method, params) {
@@ -380,20 +407,30 @@ async function prompt(rpcId, params) {
       content: { type: 'text', text: `ok:turn=${turn}:effort=${effort}:sess=${sessionCount}:replay=${replayed}:body=${text.split('\n').pop()}` },
     },
   })
+  const usageMeta = loadedUsage
+    ? {
+        promptTokens: loadedUsage.input,
+        completionTokens: loadedUsage.output,
+        cachedTokens: loadedUsage.cached,
+        steps: loadedUsage.steps,
+      }
+    : { promptTokens: 100, completionTokens: 10, cachedTokens: 0 }
   notify('session/update', {
     sessionId: 'fake-session',
     update: {
       sessionUpdate: 'usage_update',
       used: 100,
       size: 1_048_576,
-      _meta: { promptTokens: 100, completionTokens: 10, cachedTokens: 0 },
+      _meta: usageMeta,
     },
   })
   send({
     id: rpcId,
     result: {
       stopReason: 'end_turn',
-      usage: { inputTokens: 100, outputTokens: 10, cachedReadTokens: 0, model },
+      usage: loadedUsage
+        ? { inputTokens: loadedUsage.input, outputTokens: loadedUsage.output, cachedReadTokens: loadedUsage.cached, model }
+        : { inputTokens: 100, outputTokens: 10, cachedReadTokens: 0, model },
     },
   })
 }
@@ -437,6 +474,7 @@ async function handle(message) {
     cumulative.cached = 0
     cumulative.steps = 0
     currentThinking = null
+    rememberSessionId('fake-session')
     send({
       id,
       result: {
@@ -470,6 +508,50 @@ async function handle(message) {
   }
   if (message.method === 'session/prompt') {
     await prompt(id, message.params)
+    return
+  }
+  if (message.method === 'session/load') {
+    mcp = message.params?.mcpServers?.[0] ?? null
+    const sessionId = String(message.params?.sessionId ?? '')
+    if (!sessionStorePath || !readSessionStore().ids.includes(sessionId)) {
+      send({
+        id,
+        error: {
+          code: -32602,
+          message: `Session not found: ${sessionId}`,
+          data: { session_id: sessionId },
+        },
+      })
+      return
+    }
+    // A load replays the saved history as notifications, then sends one
+    // cumulative usage_update covering the whole replay.
+    notify('session/update', {
+      sessionId,
+      update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'replayed:history' } },
+    })
+    notify('session/update', {
+      sessionId,
+      update: {
+        sessionUpdate: 'usage_update',
+        used: 40_000,
+        size: 1_048_576,
+        _meta: { promptTokens: 100, completionTokens: 10, cachedTokens: 0, steps: 1 },
+      },
+    })
+    // The next prompt continues from that cumulative baseline instead of the
+    // fixed mock numbers.
+    loadedUsage = { input: 150, output: 12, cached: 0, steps: 2 }
+    send({
+      id,
+      result: {
+        modes: [],
+        configOptions: thinkingLevels
+          ? [{ id: 'thinking', currentValue: thinkingLevels[thinkingLevels.length - 1], options: thinkingLevels.map((value) => ({ value })) }]
+          : [],
+        fieldMeta: {},
+      },
+    })
     return
   }
   send({ id, error: { code: -32601, message: `Method not found: ${message.method}` } })

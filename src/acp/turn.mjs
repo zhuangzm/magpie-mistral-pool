@@ -252,6 +252,7 @@ export class Conversation {
     this.tools = []
     this.turn = undefined
     this.activePrompt = undefined
+    this.loadHarvest = undefined
     this.reportedUsage = { inputTokens: 0, outputTokens: 0, cachedReadTokens: 0, steps: -1 }
     this.generation = 0
     this.lastUsed = Date.now()
