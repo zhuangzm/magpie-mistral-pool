@@ -11,7 +11,7 @@
 | npm 名 | `@solary/magpie-mistral-pool`，版本 `0.2.8`（**尚未发布，可选通道**；当前以 GitHub 分发；`0.2.8` 代码已提交、待打 tag/Release） |
 | Magpie 插件名 | `Mistral Vibe (honest)`；provider `mistral-vibe`（第二条入口 `mistral-vibe-api`） |
 | 已就绪 | 中英双 README（`README.md` / `README.en.md`）、MIT LICENSE、`magpie.*` 元数据、CI（ubuntu/windows/macos × node 20/22/24）、`v0.1.0`–`v0.2.7` 的 tag 与 Release 已发（最新 `v0.2.7`）；`v0.2.8` 待打 tag/Release |
-| 已验证 | `node --test` 284/284（进程自行退出，v0.2.8 基线含发版前修复的两条回归；此前 250/250 含 GNU tar 排在前的 PATH 复跑）；`npm pack --dry-run` 22 文件 / 107.3 kB（解包 339.3 kB），不含 `docs/`、`test/`、`fixtures/`、`scripts/`、实验 JSON；CI 三平台 × node 20/22/24 共 9 个 job（`0.2.3` run `46657391888`；`0.2.6` run `47038664388`；`5cf939e` 的 `47040481546`、`v0.2.7` 的 `47043617748` 均 9/9 全绿）；`v0.2.8` 待 tag 推送后跑 CI |
+| 已验证 | `node --test` 285/285（进程自行退出，v0.2.8 基线含发版前修复的三条回归；此前 250/250 含 GNU tar 排在前的 PATH 复跑）；`npm pack --dry-run` 22 文件 / 107.5 kB（解包 340.1 kB），不含 `docs/`、`test/`、`fixtures/`、`scripts/`、实验 JSON；CI 三平台 × node 20/22/24 共 9 个 job（`0.2.3` run `46657391888`；`0.2.6` run `47038664388`；`5cf939e` 的 `47040481546`、`v0.2.7` 的 `47043617748` 均 9/9 全绿）；`v0.2.8` 待 tag 推送后跑 CI |
 | 待完成 | Discover 收录（topic 已加，等 `tagged` cron 下一次跑到）、市场 `registry.json` 精编 entry（可选） |
 
 ## 1. 推到 GitHub（已完成）

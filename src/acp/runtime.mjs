@@ -656,6 +656,7 @@ export class AcpBridge {
       const reloaded = await this.#loadPersistedSession(conv, {
         workDir,
         tools,
+        effort,
         messages,
         fingerprint,
         secret,
@@ -938,7 +939,7 @@ export class AcpBridge {
     return /session not found/i.test(String(rpc.message ?? ''))
   }
 
-  async #loadPersistedSession(conv, { workDir, tools, messages, fingerprint, secret, signal }) {
+  async #loadPersistedSession(conv, { workDir, tools, effort, messages, fingerprint, secret, signal }) {
     if (conv.capabilities?.loadSession !== true) return false
     if (conv.sessionId) return false
     const entry = await this.#mapEntry(conv.key)
@@ -995,6 +996,20 @@ export class AcpBridge {
     conv.fingerprint = fingerprint
     conv.reportedUsage = base
     this.#noteConfigOptions(conv, loaded?.configOptions)
+    // The persisted session may still carry the thinking level it was saved
+    // with; whether a resume re-applies the child's spawn-time default
+    // instead is not observable from here. One idempotent retune keeps the
+    // resumed session honest with this request's effort either way, and a
+    // retune failure must not discard the loaded session — the effort only
+    // drifts until the next swap or retune, exactly like the pre-fix path.
+    if (this.#thinkingOptionOffered(conv)) {
+      try {
+        await this.#setEffort(conv, effort, signal)
+      } catch (error) {
+        if (signal?.aborted || error?.code === 'ABORTED') throw error
+        this.log?.('debug', `session/load effort retune skipped: ${error?.message ?? String(error)}`)
+      }
+    }
     this.log?.('debug', `resumed persisted Vibe session ${conv.tag} via session/load`)
     return true
   }

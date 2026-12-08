@@ -20,6 +20,7 @@
 - 会话映射（conversationKey → sessionId + 转写指纹）按 key 落盘在插件自己的 Vibe 目录，写入走单写者队列（并发会话结算不丢条目）；桥因空闲 TTL / LRU / 401 回收后，下一个请求优先 `session/load` 接回，而不是整段冷重放——保留服务端提示缓存。
 - 接回时以服务端回放的**最后一次累计 usage** 播种基线，首轮按增量上报，不会把整段历史当成本轮 token（对 3.2.x `_meta` 形态实测后修正的口径）。
 - 转写指纹不匹配、`SessionNotFoundError`（-32602 + `data.session_id`）时自动丢弃条目并重建，与旧行为一致。
+- **接回后补发一次档位**：持久会话可能仍带着落盘时的旧档位，接回成功后幂等补发一次 `set_config_option('thinking', …)` 对齐本轮请求的 effort；补发失败不丢会话，仅保留旧档位直到下次换档（发版前审查补的对称修复，附回归测试）。
 
 ## D. 模型目录就绪等待
 
@@ -39,8 +40,8 @@
 
 ## 验证
 
-- `npm test`：**284 / 284** 通过（基线 250 + 本版新增 34，含发版前审查修复的两条回归），进程自行退出，本地 mock 零网络零配额。兼容门：能力位全关且既有 -31001 fixture 不携带 `data.reason` 时，v0.2.7 的行为逐条不变（W-5 仅以 `data.reason` 出现为门）。
-- `npm pack --dry-run`：22 文件 / 107.3 kB（解包 339.3 kB），不含 `docs/`、`test/`、`fixtures/`、`scripts/`；`session-map.json` 为运行时产物不入包。
+- `npm test`：**285 / 285** 通过（基线 250 + 本版新增 35，含发版前审查修复的三条回归），进程自行退出，本地 mock 零网络零配额。兼容门：能力位全关且既有 -31001 fixture 不携带 `data.reason` 时，v0.2.7 的行为逐条不变（W-5 仅以 `data.reason` 出现为门）。
+- `npm pack --dry-run`：22 文件 / 107.5 kB（解包 340.1 kB），不含 `docs/`、`test/`、`fixtures/`、`scripts/`；`session-map.json` 为运行时产物不入包。
 - 真机验证（3.2.x）：换 effort 不换 PID、桥回收后 `session/load` 接回、`-31001` 按计费快照分流——计划列为发版前可选项，未在本轮实测，落地后按既有流程补记。
 
 ## 分发说明

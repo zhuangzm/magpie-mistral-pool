@@ -76,14 +76,26 @@ function readSessionStore() {
   }
 }
 
-function rememberSessionId(id) {
+function rememberSession(id, thinking) {
   if (!sessionStorePath || !id) return
   const store = readSessionStore()
   if (!store.ids.includes(id)) store.ids.push(id)
+  store.thinking = { ...store.thinking, [id]: thinking }
   try {
     writeFileSync(sessionStorePath, JSON.stringify(store))
   } catch {
     // best effort
+  }
+}
+
+// The spawn-time config carries the effort this child was started with; a
+// session persisted here keeps that level until a retune changes it.
+function tomlThinking() {
+  try {
+    const config = readFileSync(join(process.env.VIBE_HOME || '', 'config.toml'), 'utf8')
+    return /thinking\s*=\s*"([^"]+)"/.exec(config)?.[1] ?? null
+  } catch {
+    return null
   }
 }
 
@@ -492,7 +504,7 @@ async function handle(message) {
     cumulative.cached = 0
     cumulative.steps = 0
     currentThinking = null
-    rememberSessionId('fake-session')
+    rememberSession('fake-session', tomlThinking())
     if (catalogLateMs > 0) {
       setTimeout(() => {
         notify('session/update', {
@@ -529,7 +541,10 @@ async function handle(message) {
     return
   }
   if (message.method === 'session/set_config_option') {
-    if (message.params?.configId === 'thinking') currentThinking = String(message.params?.value ?? '')
+    if (message.params?.configId === 'thinking') {
+      currentThinking = String(message.params?.value ?? '')
+      rememberSession(String(message.params?.sessionId ?? ''), currentThinking)
+    }
     send({
       id,
       result: {
@@ -551,7 +566,8 @@ async function handle(message) {
   if (message.method === 'session/load') {
     mcp = message.params?.mcpServers?.[0] ?? null
     const sessionId = String(message.params?.sessionId ?? '')
-    if (!sessionStorePath || !readSessionStore().ids.includes(sessionId)) {
+    const store = readSessionStore()
+    if (!sessionStorePath || !store.ids.includes(sessionId)) {
       send({
         id,
         error: {
@@ -562,6 +578,10 @@ async function handle(message) {
       })
       return
     }
+    // The persisted session keeps the thinking level it was saved with; the
+    // resume restores that stale level instead of the new child's spawn
+    // default, which is exactly the shape the retune-on-load path guards.
+    currentThinking = store.thinking?.[sessionId] ?? null
     // A load replays the saved history as notifications, then sends one
     // cumulative usage_update covering the whole replay.
     notify('session/update', {

@@ -2265,6 +2265,42 @@ test('a loaded session keeps its toolset, so an unchanged follow-up never swaps'
   }
 })
 
+test('a loaded session retunes the effort it was persisted with', async () => {
+  const base = loadableBase()
+  const first = loadable(base)
+  const r1 = await first.fetch('https://api.mistral.ai/v1/chat/completions', request({
+    session: 'load-effort-1',
+    payload: payload({ messages: [{ role: 'user', content: 'hello' }] }),
+    effortHeader: 'off',
+  }))
+  await r1.text()
+  await first.dispose()
+
+  const acp = loadable(base)
+  try {
+    const res = await acp.fetch('https://api.mistral.ai/v1/chat/completions', request({
+      session: 'load-effort-1',
+      payload: payload({
+        messages: [
+          { role: 'user', content: 'hello' },
+          { role: 'assistant', content: 'ok:turn=1' },
+          { role: 'user', content: 'a harder question' },
+        ],
+      }),
+      effortHeader: 'high',
+    }))
+    assert.equal(res.status, 200)
+    const text = await res.text()
+    // The persisted session was saved with effort=off and the resume restores
+    // that stale level; the load path retunes it to this request's effort
+    // before prompting, without giving up the warm resumed session.
+    assert.match(text, /ok:turn=1:effort=high:sess=0:replay=0:body=/)
+    assert.doesNotMatch(text, /effort=off/)
+  } finally {
+    await acp.dispose()
+  }
+})
+
 test('concurrent conversations both land in the session map', async () => {
   const base = loadableBase()
   const acp = loadable(base)
