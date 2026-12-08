@@ -20,6 +20,8 @@ let promptSeq = 0
 let requestSeq = 1
 let slowSeq = 0
 let cancelled = false
+let sessionCount = 0
+let currentThinking = null
 const cumulative = { input: 0, output: 0, cached: 0, steps: 0 }
 const pending = new Map()
 const initDelayMs = Number(process.argv.find((arg) => arg.startsWith('--init-delay='))?.split('=')[1]) || 0
@@ -366,15 +368,16 @@ async function prompt(rpcId, params) {
   try {
     const config = readFileSync(join(vibeHome, 'config.toml'), 'utf8')
     model = /active_model\s*=\s*"([^"]+)"/.exec(config)?.[1] ?? 'unknown'
-    effort = /thinking\s*=\s*"([^"]+)"/.exec(config)?.[1] ?? 'unknown'
+    effort = currentThinking ?? (/thinking\s*=\s*"([^"]+)"/.exec(config)?.[1] ?? 'unknown')
   } catch {
     // no config
   }
+  const replayed = text.includes('<magpie_note>') ? 1 : 0
   notify('session/update', {
     sessionId: 'fake-session',
     update: {
       sessionUpdate: 'agent_message_chunk',
-      content: { type: 'text', text: `ok:turn=${turn}:effort=${effort}:body=${text.split('\n').pop()}` },
+      content: { type: 'text', text: `ok:turn=${turn}:effort=${effort}:sess=${sessionCount}:replay=${replayed}:body=${text.split('\n').pop()}` },
     },
   })
   notify('session/update', {
@@ -427,6 +430,13 @@ async function handle(message) {
   }
   if (message.method === 'session/new') {
     mcp = message.params?.mcpServers?.[0] ?? null
+    sessionCount += 1
+    // A replacement session in the same child bills from zero again.
+    cumulative.input = 0
+    cumulative.output = 0
+    cumulative.cached = 0
+    cumulative.steps = 0
+    currentThinking = null
     send({
       id,
       result: {
@@ -434,6 +444,26 @@ async function handle(message) {
         configOptions: thinkingLevels
           ? [{ id: 'thinking', currentValue: thinkingLevels[thinkingLevels.length - 1], options: thinkingLevels.map((value) => ({ value })) }]
           : [],
+      },
+    })
+    return
+  }
+  if (message.method === 'session/close') {
+    send({ id, result: {} })
+    return
+  }
+  if (message.method === 'session/set_config_option') {
+    if (message.params?.configId === 'thinking') currentThinking = String(message.params?.value ?? '')
+    send({
+      id,
+      result: {
+        configOptions: [
+          {
+            id: 'thinking',
+            currentValue: currentThinking ?? 'high',
+            options: thinkingLevels ? thinkingLevels.map((value) => ({ value })) : [],
+          },
+        ],
       },
     })
     return

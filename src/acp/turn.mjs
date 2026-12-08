@@ -241,6 +241,7 @@ export class Conversation {
     this.serverName = undefined
     this.tenantKey = undefined
     this.runnerDir = undefined
+    this.workDir = undefined
     this.model = undefined
     this.effort = undefined
     this.capabilities = undefined

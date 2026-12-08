@@ -1757,3 +1757,179 @@ test('a later session resolves effort against the levels the bridge harvested', 
     await acp.dispose()
   }
 })
+
+const capable = () => bridge({ vibeAcpArgs: [fake, '--capabilities=full', '--thinking=off,low,high,max'] })
+
+const toolNamed = (name) => ({
+  type: 'function',
+  function: {
+    name,
+    description: 'A tool',
+    parameters: { type: 'object', properties: { path: { type: 'string' } }, required: ['path'] },
+  },
+})
+
+test('an effort change retunes the warm session without a respawn', async () => {
+  const acp = capable()
+  try {
+    const first = await acp.fetch('https://api.mistral.ai/v1/chat/completions', request({
+      session: 'retune-1',
+      payload: payload({ messages: [{ role: 'user', content: 'hello' }] }),
+    }))
+    assert.equal(first.status, 200)
+    assert.match(await first.text(), /ok:turn=1:effort=high:sess=1:replay=0/)
+    const conv = [...acp.conversations.values()][0]
+    const pid = conv.child.pid
+
+    const second = await acp.fetch('https://api.mistral.ai/v1/chat/completions', request({
+      session: 'retune-1',
+      payload: payload({
+        reasoning_effort: 'low',
+        messages: [
+          { role: 'user', content: 'hello' },
+          { role: 'assistant', content: 'ok:turn=1' },
+          { role: 'user', content: 'and again' },
+        ],
+      }),
+    }))
+    assert.equal(second.status, 200)
+    // The retune reached the live session, nothing replayed, and the child
+    // that served turn 1 is still the one serving turn 2.
+    assert.match(await second.text(), /ok:turn=2:effort=low:sess=1:replay=0/)
+    assert.equal(conv.child.pid, pid)
+    assert.equal(conv.effort, 'low')
+  } finally {
+    await acp.dispose()
+  }
+})
+
+test('a toolset change swaps the session on the same child and replays in full', async () => {
+  const acp = capable()
+  try {
+    const first = await acp.fetch('https://api.mistral.ai/v1/chat/completions', request({
+      session: 'swap-1',
+      payload: payload({ messages: [{ role: 'user', content: 'hello' }], tools: [toolNamed('read')] }),
+    }))
+    assert.equal(first.status, 200)
+    assert.match(await first.text(), /ok:turn=1:effort=high:sess=1/)
+    const conv = [...acp.conversations.values()][0]
+    const pid = conv.child.pid
+
+    const second = await acp.fetch('https://api.mistral.ai/v1/chat/completions', request({
+      session: 'swap-1',
+      payload: payload({
+        messages: [
+          { role: 'user', content: 'hello' },
+          { role: 'assistant', content: 'ok:turn=1' },
+          { role: 'user', content: 'with other tools' },
+        ],
+        tools: [toolNamed('write')],
+      }),
+    }))
+    assert.equal(second.status, 200)
+    // One close+new on the same PID, and the new session got the whole
+    // history replayed (the soft-replay note is the marker).
+    assert.match(await second.text(), /ok:turn=2:effort=high:sess=2:replay=1/)
+    assert.equal(conv.child.pid, pid)
+    assert.deepEqual(conv.tools.map((tool) => tool.name), ['write'])
+  } finally {
+    await acp.dispose()
+  }
+})
+
+test('a toolset and effort change together still lands the new effort', async () => {
+  const acp = capable()
+  try {
+    const first = await acp.fetch('https://api.mistral.ai/v1/chat/completions', request({
+      session: 'swap-effort-1',
+      payload: payload({ messages: [{ role: 'user', content: 'hello' }], tools: [toolNamed('read')] }),
+    }))
+    assert.equal(first.status, 200)
+    assert.match(await first.text(), /ok:turn=1:effort=high/)
+    const conv = [...acp.conversations.values()][0]
+    const pid = conv.child.pid
+
+    const second = await acp.fetch('https://api.mistral.ai/v1/chat/completions', request({
+      session: 'swap-effort-1',
+      payload: payload({
+        reasoning_effort: 'low',
+        messages: [
+          { role: 'user', content: 'hello' },
+          { role: 'assistant', content: 'ok:turn=1' },
+          { role: 'user', content: 'new tools at a lower effort' },
+        ],
+        tools: [toolNamed('write')],
+      }),
+    }))
+    assert.equal(second.status, 200)
+    // The swapped session inherits the spawn-time effort, so the bridge must
+    // retune it after session/new; the echo proves the top-up landed.
+    assert.match(await second.text(), /ok:turn=2:effort=low:sess=2:replay=1/)
+    assert.equal(conv.child.pid, pid)
+    assert.equal(conv.effort, 'low')
+  } finally {
+    await acp.dispose()
+  }
+})
+
+test('a child without session capabilities keeps reshaping on a change', async () => {
+  const acp = bridge({ vibeAcpArgs: [fake, '--thinking=off,low,high,max'] })
+  try {
+    const first = await acp.fetch('https://api.mistral.ai/v1/chat/completions', request({
+      session: 'reshape-1',
+      payload: payload({ messages: [{ role: 'user', content: 'hello' }], tools: [toolNamed('read')] }),
+    }))
+    assert.equal(first.status, 200)
+    assert.match(await first.text(), /ok:turn=1:effort=high/)
+    const conv = [...acp.conversations.values()][0]
+    const pid = conv.child.pid
+
+    const second = await acp.fetch('https://api.mistral.ai/v1/chat/completions', request({
+      session: 'reshape-1',
+      payload: payload({
+        messages: [
+          { role: 'user', content: 'hello' },
+          { role: 'assistant', content: 'ok:turn=1' },
+          { role: 'user', content: 'different tools' },
+        ],
+        tools: [toolNamed('write')],
+      }),
+    }))
+    assert.equal(second.status, 200)
+    assert.match(await second.text(), /ok:turn=1/)
+    // No in-place support advertised: the child must have been reshaped.
+    assert.notEqual(conv.child.pid, pid)
+  } finally {
+    await acp.dispose()
+  }
+})
+
+test('a swapped session bills its first turn from a zero baseline', async () => {
+  const acp = capable()
+  try {
+    const first = payload({ messages: [{ role: 'user', content: 'TRIGGER_CUMULATIVE baseline' }], tools: [toolNamed('read')], stream: false })
+    const res1 = await acp.fetch('https://api.mistral.ai/v1/chat/completions', request({ session: 'swap-usage-1', payload: first }))
+    const body1 = await res1.json()
+    assert.equal(body1.usage.prompt_tokens, 40000)
+    const conv = [...acp.conversations.values()][0]
+    const pid = conv.child.pid
+
+    const second = payload({
+      messages: [
+        { role: 'user', content: 'TRIGGER_CUMULATIVE baseline' },
+        { role: 'assistant', content: 'done' },
+        { role: 'user', content: 'TRIGGER_CUMULATIVE again' },
+      ],
+      tools: [toolNamed('write')],
+      stream: false,
+    })
+    const res2 = await acp.fetch('https://api.mistral.ai/v1/chat/completions', request({ session: 'swap-usage-1', payload: second }))
+    const body2 = await res2.json()
+    // The replacement session restarted its cumulative ledger, so the delta
+    // is this turn's real spend again instead of double counting.
+    assert.equal(body2.usage.prompt_tokens, 40000)
+    assert.equal(conv.child.pid, pid)
+  } finally {
+    await acp.dispose()
+  }
+})

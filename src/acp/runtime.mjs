@@ -242,11 +242,13 @@ export class AcpBridge {
       }
       conv.lastUsed = Date.now()
 
+      // Session identity is (system, model): a new system prompt or another
+      // model needs a differently-shaped child. Tools and effort are session
+      // state a capable child can change in place, so they are compared
+      // separately below instead of reshaping the fingerprint.
       const fingerprint = createHash('sha256').update(JSON.stringify({
         system: split.system,
-        tools: request.tools,
         model,
-        effort,
       })).digest('hex')
 
       if (conv.turn?.pendingCalls.size > 0) {
@@ -274,7 +276,37 @@ export class AcpBridge {
         }
       }
 
-      let plan = this.#planPrompt(conv, fingerprint, split.messages)
+      // A child that advertises session/close and a thinking option can swap
+      // its toolset or retune its effort without a respawn; without those
+      // capabilities the v0.2.7 reshape-on-change behaviour stands.
+      const canMutate = Boolean(
+        conv.alive
+        && conv.sessionId
+        && conv.fingerprint === fingerprint
+        && conv.capabilities?.sessionCapabilities?.close
+        && this.#thinkingOptionOffered(conv)
+      )
+      const toolsChanged = JSON.stringify(conv.tools ?? [])
+        !== JSON.stringify(Array.isArray(request.tools) ? request.tools : [])
+      const effortChanged = conv.effort !== effort
+      let swappedTools = false
+      if (canMutate) {
+        throwIfAborted(signal)
+        if (toolsChanged) {
+          await this.#swapTools(conv, Array.isArray(request.tools) ? request.tools : [], effort, signal)
+          swappedTools = true
+        } else if (effortChanged) {
+          await this.#setEffort(conv, effort, signal)
+        }
+      }
+
+      // A swapped session is brand new: replay the whole conversation into it.
+      let plan = swappedTools
+        ? { softRebuild: true, ...trailingSplit(split.messages) }
+        : this.#planPrompt(conv, fingerprint, split.messages)
+      if (!swappedTools && !plan.rebuild && !canMutate && (toolsChanged || effortChanged)) {
+        plan = { rebuild: true, ...trailingSplit(split.messages) }
+      }
       if (plan.rebuild || !conv.alive) {
         this.#reset(conv)
         await this.#open(conv, { model, effort, levels, tools: request.tools, signal })
@@ -474,6 +506,7 @@ export class AcpBridge {
       const workDir = join(root, 'work')
       mkdirSync(workDir, { recursive: true })
       mkdirSync(this.sessionsDir, { recursive: true })
+      conv.workDir = workDir
 
       const serverName = this.serverName
       const tenantKey = randomBytes(12).toString('hex')
@@ -624,6 +657,74 @@ export class AcpBridge {
       .map((option) => (typeof option?.value === 'string' ? option.value.trim().toLowerCase() : ''))
       .filter(Boolean)
     if (levels.length > 0 && conv.model) this.offeredThinking.set(conv.model, levels)
+  }
+
+  #thinkingOptionOffered(conv) {
+    return Array.isArray(conv.configOptions)
+      && conv.configOptions.some((option) => option?.id === 'thinking' && Array.isArray(option.options))
+  }
+
+  // Tools ride along as MCP servers, so a new toolset needs a new session —
+  // but not a new child. Close and reopen in place on the warm child; the
+  // caller then replays the full history into the replacement session.
+  async #swapTools(conv, tools, effort, signal) {
+    const peer = conv.peer
+    const previousSession = conv.sessionId
+    const previousTenant = conv.tenantKey
+    try {
+      throwIfAborted(signal)
+      try {
+        await peer.request('session/close', { sessionId: previousSession }, { signal, timeoutMs: 10_000 })
+      } catch (error) {
+        if (signal?.aborted || error?.code === 'ABORTED') throw error
+        // The old session is being replaced either way; a close failure must
+        // not block the replacement.
+      }
+      if (previousTenant) this.bridge.revokeSession(previousTenant)
+      conv.tenantKey = undefined
+      const tenantKey = randomBytes(12).toString('hex')
+      const secret = this.bridge.mountSession(tenantKey)
+      const created = await peer.request('session/new', {
+        cwd: conv.workDir,
+        mcpServers: tools.length > 0 ? [{
+          type: 'http',
+          name: conv.serverName,
+          url: `${this.bridge.url}/${tenantKey}`,
+          headers: [{ name: 'Authorization', value: `Bearer ${secret}` }],
+        }] : [],
+      }, { signal, timeoutMs: 25_000 })
+      if (typeof created?.sessionId !== 'string' || !created.sessionId) {
+        throw new AcpError('vibe-acp session/new returned no sessionId', 'PROVIDER_ERROR', 502)
+      }
+      conv.tenantKey = tenantKey
+      conv.sessionId = created.sessionId
+      conv.tools = tools
+      // The replacement session bills from zero again, exactly like a reset.
+      conv.reportedUsage = { inputTokens: 0, outputTokens: 0, cachedReadTokens: 0, steps: -1 }
+      this.#noteConfigOptions(conv, created.configOptions)
+      // The new session inherits the spawn-time thinking level, so a request
+      // that changed tools and effort together still needs the retune here.
+      if (conv.effort !== effort && this.#thinkingOptionOffered(conv)) {
+        await this.#setEffort(conv, effort, signal)
+      }
+    } catch (error) {
+      // The conversation is half-swapped and cannot keep serving on this
+      // child; tear it down so the failure path rebuilds cleanly.
+      this.#reset(conv)
+      throw error
+    }
+  }
+
+  // Thinking is a session-level option in newer children; retune it in place
+  // so the warm session and its prefix cache survive an effort change.
+  async #setEffort(conv, effort, signal) {
+    const response = await conv.peer.request('session/set_config_option', {
+      sessionId: conv.sessionId,
+      configId: 'thinking',
+      value: effort,
+    }, { signal, timeoutMs: 10_000 })
+    if (Array.isArray(response?.configOptions)) this.#noteConfigOptions(conv, response.configOptions)
+    conv.effort = effort
   }
 
   // Only transport-level breakage makes the child unusable. Upstream and
@@ -1115,6 +1216,7 @@ export class AcpBridge {
     killTree(child, { force: true })
     conv.sessionId = undefined
     conv.serverName = undefined
+    conv.workDir = undefined
     conv.fingerprint = undefined
     conv.knownDigests = undefined
     conv.prevDigests = undefined
