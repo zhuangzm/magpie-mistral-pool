@@ -119,6 +119,10 @@ export class AcpBridge {
     this.lastPrune = 0
     this.pruneInFlight = false
     this.warnedSampling = false
+    // What the live sessions actually offered, keyed by model id. /models and
+    // the next session read this instead of the curated table once a child
+    // has told us the truth.
+    this.offeredThinking = new Map()
     this.maxReplayBytes = positiveBudget(options.maxReplayBytes, DEFAULT_MAX_REPLAY_BYTES)
     this.maxImages = positiveBudget(options.maxImages, DEFAULT_MAX_IMAGES)
     this.maxImageBytes = positiveBudget(options.maxImageBytes, DEFAULT_MAX_IMAGE_BYTES)
@@ -219,8 +223,13 @@ export class AcpBridge {
       this.warnedSampling = true
       this.log?.('debug', 'vibe-acp does not accept temperature/max_tokens from Chat Completions; those fields are ignored.')
     }
-    const spec = resolveModelSpec(model)
-    const effort = resolveEffort(request.effort, spec.thinkingLevels)
+      const spec = resolveModelSpec(model)
+      const levels = this.offeredThinking.get(model) ?? spec.thinkingLevels
+      // The host's explicit effort picker rides a header; it outranks a
+      // client's body default. "none" is the UI spelling of "off".
+      let headerEffort = String(headers.get('x-magpie-effort') || '').trim().toLowerCase()
+      if (headerEffort === 'none') headerEffort = 'off'
+      const effort = resolveEffort(headerEffort || request.effort, levels)
     const split = splitSystem(request.messages)
     const key = this.#conversationKey(headers, split.system, split.messages, request.tools)
     const release = await this.#acquire(key, signal)
@@ -268,7 +277,7 @@ export class AcpBridge {
       let plan = this.#planPrompt(conv, fingerprint, split.messages)
       if (plan.rebuild || !conv.alive) {
         this.#reset(conv)
-        await this.#open(conv, { model, effort, tools: request.tools, signal })
+        await this.#open(conv, { model, effort, levels, tools: request.tools, signal })
         plan = { rebuild: true, ...trailingSplit(split.messages) }
         conv.fingerprint = fingerprint
       }
@@ -445,7 +454,7 @@ export class AcpBridge {
     return { rebuild: true, ...trailingSplit(messages) }
   }
 
-  async #open(conv, { model, effort, tools, signal }) {
+  async #open(conv, { model, effort, levels, tools, signal }) {
     throwIfAborted(signal)
     const maxSessions = Number(this.options.maxSessions) > 0 ? Number(this.options.maxSessions) : DEFAULT_MAX_SESSIONS
     if (this.#liveCount() >= maxSessions && !this.#evictIdle()) {
@@ -477,6 +486,7 @@ export class AcpBridge {
         vibeHome,
         model,
         effort,
+        thinkingLevels: levels,
         serverName,
         sessionsDir: this.sessionsDir,
         baseUrl: this.options.baseUrl,
@@ -518,7 +528,19 @@ export class AcpBridge {
 
       const peer = new JsonRpcPeer(child.stdout, child.stdin, {
         onNotification: (method, params) => {
-          if (method === 'session/update' && conv.turn) conv.turn.onUpdate(params?.update)
+          if (method === 'session/update') {
+            const update = params?.update
+            // Vibe restates its options whenever they change (a catalog that
+            // landed, another profile), a turn running or not.
+            if (
+              update?.sessionUpdate === 'config_option_update'
+              && Array.isArray(update.configOptions)
+              && (!params?.sessionId || params.sessionId === conv.sessionId)
+            ) {
+              this.#noteConfigOptions(conv, update.configOptions)
+            }
+            if (conv.turn) conv.turn.onUpdate(update)
+          }
         },
         onRequest: (method, params) => this.#permission(conv, method, params),
         onClose: (error) => {
@@ -538,11 +560,14 @@ export class AcpBridge {
         peer.close(error)
       })
 
-      await peer.request('initialize', {
+      const initialized = await peer.request('initialize', {
         protocolVersion: 1,
         clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
         clientInfo: { name: 'magpie', title: 'Magpie', version: '0.1.0' },
       }, { signal, timeoutMs: 20_000 })
+      conv.capabilities = initialized?.agentCapabilities && typeof initialized.agentCapabilities === 'object'
+        ? initialized.agentCapabilities
+        : undefined
       const created = await peer.request('session/new', {
         cwd: workDir,
         mcpServers: tools.length > 0 ? [{
@@ -558,6 +583,7 @@ export class AcpBridge {
       conv.sessionId = created.sessionId
       conv.model = model
       conv.effort = effort
+      this.#noteConfigOptions(conv, created.configOptions)
       conv.alive = true
       scheduleOrphanRunnerCleanup()
     } catch (error) {
@@ -585,6 +611,19 @@ export class AcpBridge {
       if (conv.activePrompt === pending) conv.activePrompt = undefined
     })
     conv.activePrompt = pending
+  }
+
+  // A session's configOptions are the ground truth for the thinking levels it
+  // really offers. Cache them per model so /models and the next session use the
+  // observed levels instead of the curated table.
+  #noteConfigOptions(conv, options) {
+    if (!Array.isArray(options)) return
+    conv.configOptions = options
+    const thinking = options.find((option) => option?.id === 'thinking')
+    const levels = (Array.isArray(thinking?.options) ? thinking.options : [])
+      .map((option) => (typeof option?.value === 'string' ? option.value.trim().toLowerCase() : ''))
+      .filter(Boolean)
+    if (levels.length > 0 && conv.model) this.offeredThinking.set(conv.model, levels)
   }
 
   // Only transport-level breakage makes the child unusable. Upstream and

@@ -23,6 +23,11 @@ let cancelled = false
 const cumulative = { input: 0, output: 0, cached: 0, steps: 0 }
 const pending = new Map()
 const initDelayMs = Number(process.argv.find((arg) => arg.startsWith('--init-delay='))?.split('=')[1]) || 0
+const thinkingFlag = process.argv.find((arg) => arg.startsWith('--thinking='))
+const thinkingLevels = thinkingFlag
+  ? thinkingFlag.split('=').slice(1).join('=').split(',').map((value) => value.trim()).filter(Boolean)
+  : null
+const fullCapabilities = process.argv.includes('--capabilities=full')
 
 function send(value) {
   stdout.write(`${JSON.stringify({ jsonrpc: '2.0', ...value })}\n`)
@@ -333,25 +338,45 @@ async function prompt(rpcId, params) {
     return
   }
 
+  if (text.includes('TRIGGER_RETHINK')) {
+    // A live session restates its options whenever Vibe changes them; the
+    // bridge's per-model cache must follow without a turn waiting on tools.
+    notify('session/update', {
+      sessionId: 'fake-session',
+      update: {
+        sessionUpdate: 'config_option_update',
+        configOptions: [{ id: 'thinking', currentValue: 'low', options: [{ value: 'low' }, { value: 'high' }] }],
+      },
+    })
+    notify('session/update', {
+      sessionId: 'fake-session',
+      update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'rethink:done' } },
+    })
+    send({ id: rpcId, result: { stopReason: 'end_turn', usage: { inputTokens: 10, outputTokens: 5 } } })
+    return
+  }
+
   notify('session/update', {
     sessionId: 'fake-session',
     update: { sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'thinking' } },
   })
+  const vibeHome = process.env.VIBE_HOME || ''
+  let model = 'unknown'
+  let effort = 'unknown'
+  try {
+    const config = readFileSync(join(vibeHome, 'config.toml'), 'utf8')
+    model = /active_model\s*=\s*"([^"]+)"/.exec(config)?.[1] ?? 'unknown'
+    effort = /thinking\s*=\s*"([^"]+)"/.exec(config)?.[1] ?? 'unknown'
+  } catch {
+    // no config
+  }
   notify('session/update', {
     sessionId: 'fake-session',
     update: {
       sessionUpdate: 'agent_message_chunk',
-      content: { type: 'text', text: `ok:turn=${turn}:body=${text.split('\n').pop()}` },
+      content: { type: 'text', text: `ok:turn=${turn}:effort=${effort}:body=${text.split('\n').pop()}` },
     },
   })
-  const vibeHome = process.env.VIBE_HOME || ''
-  let model = 'unknown'
-  try {
-    const config = readFileSync(join(vibeHome, 'config.toml'), 'utf8')
-    model = /active_model\s*=\s*"([^"]+)"/.exec(config)?.[1] ?? 'unknown'
-  } catch {
-    // no config
-  }
   notify('session/update', {
     sessionId: 'fake-session',
     update: {
@@ -392,7 +417,9 @@ async function handle(message) {
       id,
       result: {
         protocolVersion: 1,
-        agentCapabilities: { loadSession: false, promptCapabilities: { image: true } },
+        agentCapabilities: fullCapabilities
+          ? { loadSession: true, sessionCapabilities: { close: true, delete: true, list: true, fork: true }, promptCapabilities: { image: true } }
+          : { loadSession: false, promptCapabilities: { image: true } },
         agentInfo: { name: 'fake-vibe', version: '0.0.0' },
       },
     })
@@ -400,7 +427,15 @@ async function handle(message) {
   }
   if (message.method === 'session/new') {
     mcp = message.params?.mcpServers?.[0] ?? null
-    send({ id, result: { sessionId: 'fake-session', configOptions: [] } })
+    send({
+      id,
+      result: {
+        sessionId: 'fake-session',
+        configOptions: thinkingLevels
+          ? [{ id: 'thinking', currentValue: thinkingLevels[thinkingLevels.length - 1], options: thinkingLevels.map((value) => ({ value })) }]
+          : [],
+      },
+    })
     return
   }
   if (message.method === 'session/prompt') {

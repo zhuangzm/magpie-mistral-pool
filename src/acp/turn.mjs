@@ -243,6 +243,8 @@ export class Conversation {
     this.runnerDir = undefined
     this.model = undefined
     this.effort = undefined
+    this.capabilities = undefined
+    this.configOptions = undefined
     this.fingerprint = undefined
     this.knownDigests = undefined
     this.prevDigests = undefined

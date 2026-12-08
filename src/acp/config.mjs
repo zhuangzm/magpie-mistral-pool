@@ -75,6 +75,23 @@ export function resolveEffort(requested, levels) {
   return best
 }
 
+/**
+ * The curated thinking levels for a model id or one of its upstream aliases,
+ * or undefined when the table has no entry. The honest fallback for
+ * `variants` until a live session reports what it actually offers.
+ */
+export function staticThinkingLevels(id) {
+  const raw = typeof id === 'string' ? id.trim() : ''
+  if (!raw) return undefined
+  if (THINKING[raw]) return [...THINKING[raw]]
+  const known = resolveStaticModel(raw)
+  if (!known) return undefined
+  for (const key of Object.keys(THINKING)) {
+    if (resolveStaticModel(key) === known) return [...THINKING[key]]
+  }
+  return undefined
+}
+
 export function apiBaseOf(value) {
   const clean = String(value || 'https://api.mistral.ai/v1').trim().replace(/\/+$/, '')
   return /\/v1$/i.test(clean) ? clean : `${clean}/v1`
@@ -112,6 +129,7 @@ export function prepareVibeHome({
   vibeHome,
   model,
   effort,
+  thinkingLevels,
   serverName,
   sessionsDir = join(vibeHome, 'session-logs'),
   baseUrl = 'https://api.mistral.ai/v1',
@@ -155,7 +173,12 @@ export function prepareVibeHome({
   )
 
   const spec = resolveModelSpec(model)
-  const thinking = resolveEffort(effort, spec.thinkingLevels)
+  // A live session may offer levels the curated table does not know; when the
+  // caller harvested them, they are the truth to resolve against and declare.
+  const levels = Array.isArray(thinkingLevels) && thinkingLevels.length > 0
+    ? thinkingLevels.map((level) => String(level))
+    : spec.thinkingLevels
+  const thinking = resolveEffort(effort, levels)
   const enabledTools = serverName ? [`${serverName}_*`] : ['__magpie_no_tools__']
 
   const config = [
@@ -193,7 +216,7 @@ export function prepareVibeHome({
     `alias = ${tomlString(spec.id)}`,
     `display_name = ${tomlString(spec.name)}`,
     `thinking = ${tomlString(thinking)}`,
-    `thinking_levels = ${tomlArray(spec.thinkingLevels)}`,
+      `thinking_levels = ${tomlArray(levels)}`,
     `supports_images = ${spec.supportsImages ? 'true' : 'false'}`,
     `max_context_length = ${spec.maxContextLength}`,
     `auto_compact_threshold = ${spec.autoCompactThreshold}`,

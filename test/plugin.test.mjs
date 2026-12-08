@@ -196,6 +196,56 @@ test('provider.models falls back to the provider list without a sign-in', async 
   assert.deepEqual(await hooks.provider.models(fallback, { auth: null }), fallback.models)
 })
 
+test('provider.models advertises the curated thinking variants without a bridge', async () => {
+  const state = mockServer()
+  const hooks = await server({}, optionsFor(state))
+  const models = await hooks.provider.models({ models: {} }, { auth: { type: 'api', key: KEY } })
+  assert.deepEqual(models['mistral-vibe-cli-latest'].variants, { high: {}, none: {} })
+  assert.deepEqual(models['deepseek-v4-1-flash-1017'].variants, { low: {}, high: {}, max: {}, none: {} })
+})
+
+test('provider.models prefers the thinking levels a live bridge harvested', async () => {
+  const vibeHome = join(tmpdir(), 'magpie-plugin-variants-vibe-' + process.pid + '-' + Date.now())
+  const sessionsDir = join(tmpdir(), 'magpie-plugin-variants-sess-' + process.pid + '-' + Date.now())
+  const state = mockServer({ planType: 'CHAT' })
+  const hooks = await server({}, optionsFor(state, {
+    engine: 'acp',
+    vibeAcpPath: process.execPath,
+    vibeAcpArgs: [fake, '--thinking=off,low,high,max'],
+    sourceVibeHome: vibeHome,
+    sessionsDir,
+    proxyUrl: 'none',
+  }))
+  try {
+    const loader = await hooks.auth.loader(async () => ({ type: 'api', key: KEY }))
+    const chat = await loader.fetch('https://api.mistral.ai/v1/chat/completions', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-session-id': 'variants-harvest' },
+      body: JSON.stringify({
+        model: 'mistral-vibe-cli-latest',
+        messages: [{ role: 'user', content: 'hello' }],
+      }),
+    })
+    assert.equal(chat.status, 200)
+    await chat.text()
+
+    const models = await hooks.provider.models({ models: {} }, { auth: { type: 'api', key: KEY } })
+    // The curated table only knows off/high for this alias; the bridge
+    // harvested off/low/high/max from the live child, so the variants must
+    // follow the child instead of the stale table.
+    assert.deepEqual(models['mistral-vibe-cli-latest'].variants, { low: {}, high: {}, max: {}, none: {} })
+  } finally {
+    await hooks.close()
+    for (const dir of [vibeHome, sessionsDir]) {
+      try {
+        rmSync(dir, { recursive: true, force: true })
+      } catch {
+        // the bridge may still be releasing a Windows file handle
+      }
+    }
+  }
+})
+
 test('auth.usage shows both pools with the other one aside', async () => {
   const state = mockServer()
   // Pinned: on a machine without vibe-acp an auto entry legitimately leads

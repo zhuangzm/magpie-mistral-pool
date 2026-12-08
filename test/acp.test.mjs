@@ -36,7 +36,11 @@ function bridge(options = {}, log) {
 function request(body) {
   return {
     method: 'POST',
-    headers: new Headers({ 'content-type': 'application/json', 'x-session-id': body.session }),
+    headers: new Headers({
+      'content-type': 'application/json',
+      'x-session-id': body.session,
+      ...(body.effortHeader ? { 'x-magpie-effort': body.effortHeader } : {}),
+    }),
     body: JSON.stringify(body.payload),
   }
 }
@@ -1661,6 +1665,94 @@ test('a caller abort mid-stream never logs a stream-failed warn', async () => {
       !logs.some((line) => line.includes('acp stream failed')),
       'abort must not look like an upstream failure',
     )
+  } finally {
+    await acp.dispose()
+  }
+})
+
+test('an open session harvests capabilities and the thinking levels it offers', async () => {
+  const acp = bridge({ vibeAcpArgs: [fake, '--capabilities=full', '--thinking=off,low,high,max'] })
+  try {
+    const res = await acp.fetch('https://api.mistral.ai/v1/chat/completions', request({
+      session: 'harvest-1',
+      payload: payload(),
+    }))
+    assert.equal(res.status, 200)
+    await res.text()
+    const conv = [...acp.conversations.values()][0]
+    assert.equal(conv.capabilities?.loadSession, true)
+    assert.deepEqual(conv.capabilities?.sessionCapabilities, { close: true, delete: true, list: true, fork: true })
+    const thinking = conv.configOptions?.find((option) => option?.id === 'thinking')
+    assert.equal(thinking?.options?.length, 4)
+    assert.deepEqual(acp.offeredThinking.get('mistral-medium-latest'), ['off', 'low', 'high', 'max'])
+  } finally {
+    await acp.dispose()
+  }
+})
+
+test('the x-magpie-effort header outranks the body effort', async () => {
+  const acp = bridge()
+  try {
+    const res = await acp.fetch('https://api.mistral.ai/v1/chat/completions', request({
+      session: 'effort-hb',
+      effortHeader: 'high',
+      payload: payload({ reasoning_effort: 'low' }),
+    }))
+    assert.equal(res.status, 200)
+    // Static levels for mistral-medium-latest are off/high, so a body "low"
+    // alone would snap to "off"; the header must win instead.
+    assert.match(await res.text(), /ok:turn=1:effort=high/)
+  } finally {
+    await acp.dispose()
+  }
+})
+
+test('an x-magpie-effort: none header maps to off', async () => {
+  const acp = bridge()
+  try {
+    const res = await acp.fetch('https://api.mistral.ai/v1/chat/completions', request({
+      session: 'effort-none',
+      effortHeader: 'none',
+      payload: payload(),
+    }))
+    assert.equal(res.status, 200)
+    // The default with no effort at all is "high"; only the header can reach "off".
+    assert.match(await res.text(), /ok:turn=1:effort=off/)
+  } finally {
+    await acp.dispose()
+  }
+})
+
+test('a config_option_update mid-session refreshes the harvested levels', async () => {
+  const acp = bridge({ vibeAcpArgs: [fake, '--thinking=off,low,high,max'] })
+  try {
+    const res = await acp.fetch('https://api.mistral.ai/v1/chat/completions', request({
+      session: 'rethink-1',
+      payload: payload({ messages: [{ role: 'user', content: 'TRIGGER_RETHINK' }] }),
+    }))
+    assert.equal(res.status, 200)
+    await res.text()
+    assert.deepEqual(acp.offeredThinking.get('mistral-medium-latest'), ['low', 'high'])
+  } finally {
+    await acp.dispose()
+  }
+})
+
+test('a later session resolves effort against the levels the bridge harvested', async () => {
+  const acp = bridge({ vibeAcpArgs: [fake, '--thinking=off,low,high,max'] })
+  try {
+    const first = await acp.fetch('https://api.mistral.ai/v1/chat/completions', request({
+      session: 'levels-1',
+      payload: payload(),
+    }))
+    await first.text()
+    const second = await acp.fetch('https://api.mistral.ai/v1/chat/completions', request({
+      session: 'levels-2',
+      payload: payload({ reasoning_effort: 'low' }),
+    }))
+    assert.equal(second.status, 200)
+    // Static levels would snap "low" to "off"; the harvested set must accept it.
+    assert.match(await second.text(), /ok:turn=1:effort=low/)
   } finally {
     await acp.dispose()
   }

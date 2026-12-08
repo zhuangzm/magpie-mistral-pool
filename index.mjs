@@ -50,7 +50,7 @@ import {
   usageFromBilling,
 } from './src/billing.mjs'
 import { createTransport } from './src/transport.mjs'
-import { isVibeAcpAvailable, sourceVibeHome } from './src/acp/config.mjs'
+import { isVibeAcpAvailable, sourceVibeHome, staticThinkingLevels } from './src/acp/config.mjs'
 import { resolveProxy } from './src/proxy.mjs'
 import {
   POLL_EVERY_MS,
@@ -340,7 +340,7 @@ export async function server(input = {}, options = {}) {
       log,
     }),
   })
-  const { acpFor, evictBridge } = bridgePool
+  const { acpFor, evictBridge, peek: peekBridge } = bridgePool
   const probeAcp = () => probeCliInstalled({
     vibeAcpPath: options.vibeAcpPath,
     vibeAcpArgs: options.vibeAcpArgs,
@@ -349,6 +349,24 @@ export async function server(input = {}, options = {}) {
   // auto only: the escape hatch for users who never want the $30 pool touched.
   const disableAcpFallback = () => readBoolOption('disable_acp_fallback', options.disableAcpFallback)
   const contextShaping = () => readBoolOption('context_shaping', options.contextShaping ?? true)
+
+  // The effort variants each model really offers. A live bridge's harvested
+  // configOptions win; without one the curated table is the honest answer,
+  // and a model the table does not know simply advertises no variants.
+  const variantsOf = (levels) => {
+    if (!Array.isArray(levels) || levels.length === 0) return undefined
+    const variants = Object.fromEntries(levels.filter((level) => level !== 'off').map((level) => [level, {}]))
+    if (levels.includes('off')) variants.none = {}
+    return Object.keys(variants).length > 0 ? variants : undefined
+  }
+  const withVariants = (models, key) => {
+    const offered = peekBridge(key)?.offeredThinking
+    for (const [id, model] of Object.entries(models ?? {})) {
+      const variants = variantsOf(offered?.get(id) ?? staticThinkingLevels(id))
+      if (variants) model.variants = variants
+    }
+    return models
+  }
 
   const authOptions = [
     {
@@ -641,12 +659,13 @@ export async function server(input = {}, options = {}) {
             : markFallback(cloneStaticModels({ advertiseContext }))
         }
         const info = await keyInfoOf(key, signal)
-        return loadModels({
+        const models = await loadModels({
           key,
           keyType: info.keyType,
           signal,
           options: modelOptions({ keyType: info.keyType }),
         })
+        return withVariants(models, key)
       },
     },
 

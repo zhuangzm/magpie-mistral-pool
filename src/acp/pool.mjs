@@ -98,6 +98,10 @@ export function createBridgePool({
   return {
     acpFor,
     evictBridge,
+    /** Read the bridge a key already holds, without creating one. */
+    peek(key) {
+      return bridges.get(key)
+    },
     /** Stop the idle sweep and dispose every bridge the pool still owns. */
     async closeAll() {
       stopTimer()
