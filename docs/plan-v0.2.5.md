@@ -135,7 +135,7 @@ engine auto: acp stream failed route=acp phase=streaming elapsed=335934ms bytes=
 - 同一模型：默认 `mistral-medium-latest`；如需长上下文场景再补 `mistral-large-4-0`。
 - 同一 prompt、同一 `x-session-id` 策略；每次重复使用独立 session，避免把一次失败误判为缓存问题。
 - 同一份仓库代码（`a87d757`）；只改变 `vibe-acp` 版本与代理路径。
-- 代理 A：沿用本机环境变量/系统代理（本机当前为 `http://127.0.0.1:10090`）。
+- 代理 A：沿用本机环境变量/系统代理（本机当时为 `http://127.0.0.1:10090`；2026-12-08 起本机为 7890，见 `docs/analysis-2026-12-08.md` §1）。
 - 代理 B：保持代理变量不变，把 `api.mistral.ai` 加入 `NO_PROXY`，验证绕过代理直连。
 
 ### 4.2 用例
@@ -218,7 +218,7 @@ vibe-acp 3.2.0 × 代理 B（api.mistral.ai 直连） × T1/T2/T3
 
 - 本机 `vibe-acp` 初始版本：`3.1.5`。
 - 升级后版本：`3.2.0`（`mistral_vibe-3.2.0.dist-info`，两个入口 `--version` 均为 3.2.0）。
-- 代理 A：`HTTPS_PROXY` / `HTTP_PROXY` / `ALL_PROXY` = `http://127.0.0.1:10090`，`NO_PROXY` 为空。
+- 代理 A：`HTTPS_PROXY` / `HTTP_PROXY` / `ALL_PROXY` = `http://127.0.0.1:10090`（2026-11 期间的端口；2026-12-08 起本机为 7890，见 `docs/analysis-2026-12-08.md` §1），`NO_PROXY` 为空。
 - 代理 B：保留上述代理变量，同时设置 `NO_PROXY=api.mistral.ai`；两版都在约 148s 时无首字超时，
   说明这台机器当前不能把「绕过代理直连」当作稳定基线。
 - 升级命令 `uv tool upgrade mistral-vibe` 更新了包，但最后因已有 `vibe-acp` 子进程占用

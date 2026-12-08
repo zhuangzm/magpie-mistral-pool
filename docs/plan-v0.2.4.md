@@ -108,7 +108,7 @@
 3.2.0（`turn.usage` 累计、`result` 增量）都正确。
 
 隔离冒烟（真机，不替换 3.1.5）：`uv venv .tmp-vibe320 && uv pip install "mistral-vibe==3.2.0"`
-（走本机 10090 代理）只为拿 3.2.0 的 `vibe-acp`；再用 `scripts/acp-smoke.mjs` 或最小
+（走本机 10090 代理；2026-11 期间的端口，2026-12-08 起本机为 7890，见 `docs/analysis-2026-12-08.md` §1）只为拿 3.2.0 的 `vibe-acp`；再用 `scripts/acp-smoke.mjs` 或最小
 initialize/session/new/prompt 指向它，验证：config.toml 无未知键、`_meta.promptTokens` 跨轮递增、
 `result.usage` 为单回合、缓存命中（issue #1 的稳定 `save_dir` 路径仍成立）、`agent_thought_chunk`/
 `agent_message_chunk` 形态不变。记录结果后再决定是否把推荐版本提到 3.2.0（本版只做兼容，不强制升级）。

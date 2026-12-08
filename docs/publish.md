@@ -27,6 +27,8 @@ git push -u origin main
 
 首次推送由 Git Credential Manager 弹浏览器登录，token 已缓存，后续推送不再打扰。想显式走 token 就用 `git push https://<token>@github.com/zhuangzm/magpie-mistral-pool.git main`，但别把带 token 的 URL 留在 `git remote -v` 里。
 
+git push/fetch 若需代理，以当前本机代理为准显式传 `-c http.proxy=... -c https.proxy=...`（2026-12-08 起 `127.0.0.1:7890`；2026-11 期间为 `10090`，历史文档中的旧端口仅作记录）。
+
 **必须 Public**：Magpie 的 `github:owner/repo` spec 是匿名拉取的，私有仓库装不上。
 
 验证现状（只读，安全）：
