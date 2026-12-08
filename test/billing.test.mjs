@@ -4,6 +4,7 @@ import assert from 'node:assert/strict'
 import {
   budgetToWindows,
   fetchBilling,
+  poolForEngine,
   poolForKeyType,
   resetSpan,
   selectAutoCountingPool,
@@ -51,6 +52,14 @@ test('the counting pool flips with the key type', () => {
   }
   assert.equal(budgetToWindows(budget, 'api_budget')[0].aside, true)
   assert.equal(budgetToWindows(budget, 'all')[0].aside, undefined)
+})
+
+test('the counting pool is worded by channel, not only by key type', () => {
+  assert.equal(poolForEngine('direct', 'vibe'), 'api_budget')
+  assert.equal(poolForEngine('direct', 'api'), 'api_budget')
+  assert.equal(poolForEngine('acp', 'vibe'), 'vibe_budget')
+  assert.equal(poolForEngine('acp', 'api'), 'api_budget')
+  assert.equal(poolForEngine('auto', 'vibe'), 'vibe_budget')
 })
 
 test('a missing initial_budget still reports the percentage', () => {

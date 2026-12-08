@@ -322,6 +322,15 @@ export function resolveStaticModel(id) {
   return STATIC_VIBE_MODELS[id] ?? STATIC_VIBE_MODELS[MODEL_ALIASES[id]]
 }
 
+/** The canonical catalog id for an id or alias, else the trimmed id itself. */
+export function canonicalModelId(id) {
+  const value = String(id ?? '').trim().toLowerCase()
+  if (!value) return ''
+  if (STATIC_VIBE_MODELS[value]) return value
+  const alias = MODEL_ALIASES[value]
+  return alias && STATIC_VIBE_MODELS[alias] ? alias : value
+}
+
 export function cloneStaticModels({ advertiseContext = true } = {}) {
   return shapeModels(STATIC_VIBE_MODELS, { advertiseContext })
 }

@@ -143,6 +143,20 @@ async function prompt(rpcId, params) {
     return
   }
 
+  if (text.includes('TRIGGER_USAGE_LIMIT')) {
+    // Mirrors vibe-acp 3.2.x: a spent allowance and a per-model payment refusal
+    // share -31001; only the allowance carries data.reason.
+    send({
+      id: rpcId,
+      error: {
+        code: -31001,
+        message: "You're out of Vibe allowance. It resets on the 1st of the month.",
+        data: { provider: 'mistral', model: 'mistral-large-4-0', reason: 'usage_limit', resetAt: '2026-12-01T00:00:00Z' },
+      },
+    })
+    return
+  }
+
   if (text.includes('TRIGGER_CONTEXT_WINDOW')) {
     send({ id: rpcId, error: { code: -31004, message: 'Prompt exceeds the context window' } })
     return

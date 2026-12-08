@@ -33,11 +33,12 @@ export const AWAIT_TOOL = 'magpie_await_result'
 export const SOFT_REPLAY_NOTE = '<magpie_note>\nThe client rewrote this conversation history (context compaction). The transcript below is the full authoritative history for this session.\n</magpie_note>'
 
 export class AcpError extends Error {
-  constructor(message, code = 'PROVIDER_ERROR', status = 500) {
+  constructor(message, code = 'PROVIDER_ERROR', status = 500, data = undefined) {
     super(message)
     this.name = 'AcpError'
     this.code = code
     this.status = status
+    if (data !== undefined) this.data = data
   }
 }
 
@@ -283,7 +284,14 @@ export function mapError(error) {
   const code = Number(rpc?.code)
   const message = String(rpc?.message ?? error?.message ?? error ?? 'Mistral Vibe ACP failed')
   if (code === -32000) return new AcpError(message, 'AUTH_OR_QUOTA', 402)
-  if (code === -31001) return new AcpError(message, 'RATE_LIMIT', 429)
+  if (code === -31001) {
+    // vibe-acp 3.2.x reports both a spent allowance and a per-model payment
+    // refusal as -31001; only the allowance carries data.reason. The model
+    // payload is what tells a model denial apart from an empty pool.
+    const data = rpc?.data && typeof rpc.data === 'object' ? rpc.data : undefined
+    if (data?.reason === 'usage_limit') return new AcpError(message, 'USAGE_LIMIT', 402, data)
+    return new AcpError(message, 'RATE_LIMIT', 429)
+  }
   if (code === -31004) return new AcpError(message, 'CONTEXT_WINDOW', 400)
   if (code === -31005) return new AcpError(message, 'REFUSAL', 400)
   if (/\b402\b|billing|budget exhausted|insufficient|quota|credit/i.test(message)) return new AcpError(message, 'QUOTA', 402)

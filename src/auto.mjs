@@ -162,7 +162,7 @@ export const AUTH_HINTS = /unauthori[sz]ed|invalid[_ ]?api[_ ]?key|forbidden|401
  * already labelled keeps its own status: only an unlabelled error may be read
  * from its wording.
  */
-export function classifyAcpError(error) {
+export function classifyAcpError(error, ctx = {}) {
   const status = Number(error?.status)
   const code = String(error?.code ?? '')
   const message = String(error?.message ?? '')
@@ -177,6 +177,14 @@ export function classifyAcpError(error) {
   // A local limit (oversized replay, full context window, refusal, rate limit)
   // belongs to the caller; falling back would spend the other pool on it.
   if (ACP_PASSTHROUGH_CODES.has(code)) return 'other'
+  // -31001 with data.reason: a pool spend and a model denial are the same wire
+  // shape. Only a billing snapshot that says the Vibe pool is NOT exhausted can
+  // promote it to a model denial; anything unknown stays the conservative
+  // "pool spent" answer (cool down and fall back).
+  if (code === 'USAGE_LIMIT') {
+    if (ctx.vibeExhausted === false && error?.data?.model) return 'model_denied'
+    return 'quota'
+  }
   if (status === 402 || code === 'QUOTA') return 'quota'
   if (status === 401 || code === 'AUTH_INVALID' || code === 'AUTH') return 'auth'
   if (ACP_UNAVAILABLE_CODES.has(code)) return 'unavailable'
@@ -185,6 +193,18 @@ export function classifyAcpError(error) {
   if (QUOTA_HINTS.test(message)) return 'quota'
   if (AUTH_HINTS.test(message)) return 'auth'
   return 'other'
+}
+
+// The account is entitled to the plan but this one model is not in it: the
+// only fix is switching models or accounts, so the answer must name the model
+// and never spend the other pool on a retry that cannot help.
+function modelDeniedError(model) {
+  return Object.assign(
+    new Error(
+      `This Mistral account cannot use model ${model || 'unknown'}; switch the model or sign in with an account that includes it`,
+    ),
+    { code: 'MODEL_DENIED', status: 403 },
+  )
 }
 
 /**
@@ -279,9 +299,12 @@ export function createAutoFetch({
   directFetch,
   shouldUseDirect,
   canFallback,
+  deniedFor,
+  vibeExhaustedOf,
   onQuotaExhausted,
   onUnavailable,
   onAuthInvalid,
+  onModelDenied,
   onSuccess,
   onRoute,
   isDebug,
@@ -403,6 +426,12 @@ export function createAutoFetch({
     }
 
     const model = modelFromBody(body)
+    // A model this account was already denied for answers from the cooldown:
+    // no child spawn, no Platform API spend, the same typed 403 every time.
+    if (deniedFor?.(model)) {
+      log?.('warn', `engine auto: model ${model || 'unknown'} was denied by this account; not routing it to either pool`)
+      return jsonErrorResponse(modelDeniedError(model))
+    }
     const directReason = shouldUseDirect?.({ model }) || ''
     if (directReason) return tagDirect(directReason, directReason)
 
@@ -425,7 +454,13 @@ export function createAutoFetch({
       response = await bridge.fetch(url, sendInit)
     } catch (error) {
       if (activeSignal?.aborted) throw error
-      const kind = classifyAcpError(error)
+      const kind = classifyAcpError(error, { vibeExhausted: vibeExhaustedOf?.() })
+      if (kind === 'model_denied') {
+        onModelDenied?.(error)
+        const model = error?.data?.model || modelFromBody(body)
+        log?.('warn', `engine auto: the account denied model ${model || 'unknown'}; not routing it to either pool`)
+        return jsonErrorResponse(modelDeniedError(model))
+      }
       if (kind === 'unavailable') {
         onUnavailable?.(error)
         return afterAcp(String(error?.code ?? error?.message ?? error)) ?? jsonErrorResponse(error)

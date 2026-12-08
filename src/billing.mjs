@@ -17,6 +17,14 @@ export function poolForKeyType(keyType) {
   return keyType === 'api' ? 'api_budget' : 'vibe_budget'
 }
 
+// Which pool an entry's requests actually spend, by engine. A direct entry
+// spends the Platform API credits no matter which key type it holds; an acp
+// entry spends the Monthly Vibe allowance (an api key there is a
+// misconfiguration, but its own pool is still the honest answer).
+export function poolForEngine(engine, keyType) {
+  return engine === 'direct' || keyType === 'api' ? 'api_budget' : 'vibe_budget'
+}
+
 const usd = (value) => Math.round(value * 1e6) / 1e6
 
 /** Seconds from now until an ISO reset time, or undefined when unparseable. */

@@ -183,6 +183,7 @@ vibe-acp --version
 - `direct` 引擎不会伪装 Vibe 客户端去够 `$300` 池。
 - `auto` 引擎先吃 **$300 Monthly Vibe**，只在 ACP 不可用（402、没装 CLI、key 属于纯 API、请求的是 API-surface 模型）时才回落 **$30 API 额度**；402 后先冷却 5 min，再由后台计费核对把冷却延长到 `min(reset_at, 6 h)`，额度恢复（重置或开 PAYG）会自动解除。本地原因是 413（含 `REPLAY_OVERFLOW`）、429、400 这类带状态码的错误一律原样返回，既不算额度问题也不回落。
 - 用量卡在 `auto` 下按「这轮实际会扣哪本账」置顶：ACP 可用时是 Vibe，不可用或禁用回落时才翻到 API；`disable_acp_fallback` 打开时始终按 Vibe 计。
+- 非 `auto` 引擎的用量卡按实际扣账标注：`direct` 条目计 **Platform API credits**，`acp` 条目计 **Monthly Vibe**。
 - `/billing/budget` 对缺少 `see_org_inference_usage` 权限的成员可能返回 403；此时降级为只显示套餐，用量卡不会坏。
 
 ## 模型

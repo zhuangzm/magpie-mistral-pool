@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import {
+  canonicalModelId,
   STATIC_VIBE_MODELS,
   cloneStaticModels,
   identifyKey,
@@ -179,6 +180,15 @@ test('an upstream model alias resolves to the canonical context', () => {
   })
   assert.equal(shaped['mistral-large-4'].limit.context, 927_334)
   assert.equal(shaped['glm-5-latest'].limit.context, 927_334)
+})
+
+test('canonicalModelId normalizes aliases and unknown ids alike', () => {
+  assert.equal(canonicalModelId('mistral-large-4-0'), 'mistral-large-4-0')
+  assert.equal(canonicalModelId('Mistral-Large-4'), 'mistral-large-4-0')
+  assert.equal(canonicalModelId('glm-5-latest'), 'zai-glm-5-3')
+  assert.equal(canonicalModelId('some-custom-model'), 'some-custom-model')
+  assert.equal(canonicalModelId('  '), '')
+  assert.equal(canonicalModelId(null), '')
 })
 
 test('a /models fallback keeps the canonical window for aliased ids', async () => {

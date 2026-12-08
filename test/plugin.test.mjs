@@ -1332,6 +1332,111 @@ test('createAutoFetch keeps a rate limit on ACP even when the text mentions quot
   assert.equal(directCalls, 0)
 })
 
+test('createAutoFetch hands a model denial back without touching either pool', async () => {
+  let denied = 0
+  let bridgeCalls = 0
+  let directCalls = 0
+  const fetchAuto = autoFetchFor({
+    getBridge: () => ({
+      fetch: async () => {
+        bridgeCalls += 1
+        throw Object.assign(new Error("You're out of Vibe allowance."), {
+          code: 'USAGE_LIMIT',
+          status: 402,
+          data: { provider: 'mistral', model: 'mistral-large-4-0', reason: 'usage_limit' },
+        })
+      },
+    }),
+    directFetch: async () => {
+      directCalls += 1
+      return new Response('direct', { status: 200 })
+    },
+    vibeExhaustedOf: () => false,
+    onQuotaExhausted: () => { throw new Error('a model denial must not cool the pool down') },
+    onModelDenied: () => { denied += 1 },
+  })
+  const response = await fetchAuto(CHAT_URL, { method: 'POST', body: autoBody('hi') })
+  assert.equal(response.status, 403)
+  assert.equal((await response.json()).error.code, 'MODEL_DENIED')
+  assert.equal(denied, 1)
+  assert.equal(bridgeCalls, 1)
+  assert.equal(directCalls, 0)
+})
+
+test('createAutoFetch treats an unverifiable usage limit as a spent pool', async () => {
+  let cooled = 0
+  let directCalls = 0
+  const fetchAuto = autoFetchFor({
+    getBridge: () => ({
+      fetch: async () => {
+        throw Object.assign(new Error("You're out of Vibe allowance."), {
+          code: 'USAGE_LIMIT',
+          status: 402,
+          data: { model: 'mistral-large-4-0', reason: 'usage_limit' },
+        })
+      },
+    }),
+    directFetch: async () => {
+      directCalls += 1
+      return new Response('direct', { status: 200 })
+    },
+    onQuotaExhausted: () => { cooled += 1 },
+  })
+  const response = await fetchAuto(CHAT_URL, { method: 'POST', body: autoBody('hi') })
+  assert.equal(response.status, 200)
+  assert.equal(response.headers.get('x-magpie-engine'), 'direct')
+  assert.equal(cooled, 1)
+  assert.equal(directCalls, 1)
+})
+
+test('createAutoFetch answers a denied model from the cooldown without spawning', async () => {
+  let bridgeCalls = 0
+  let directCalls = 0
+  const fetchAuto = autoFetchFor({
+    deniedFor: (model) => model === 'mistral-medium-latest',
+    getBridge: () => ({
+      fetch: async () => {
+        bridgeCalls += 1
+        return new Response('acp', { status: 200 })
+      },
+    }),
+    directFetch: async () => {
+      directCalls += 1
+      return new Response('direct', { status: 200 })
+    },
+  })
+  const response = await fetchAuto(CHAT_URL, { method: 'POST', body: autoBody('hi') })
+  assert.equal(response.status, 403)
+  assert.equal((await response.json()).error.code, 'MODEL_DENIED')
+  assert.equal(bridgeCalls, 0)
+  assert.equal(directCalls, 0)
+})
+
+test('createAutoFetch keeps a model denial typed with the fallback switched off', async () => {
+  let directCalls = 0
+  const fetchAuto = autoFetchFor({
+    canFallback: () => false,
+    vibeExhaustedOf: () => false,
+    getBridge: () => ({
+      fetch: async () => {
+        throw Object.assign(new Error("You're out of Vibe allowance."), {
+          code: 'USAGE_LIMIT',
+          status: 402,
+          data: { model: 'mistral-large-4-0', reason: 'usage_limit' },
+        })
+      },
+    }),
+    directFetch: async () => {
+      directCalls += 1
+      return new Response('direct', { status: 200 })
+    },
+  })
+  const response = await fetchAuto(CHAT_URL, { method: 'POST', body: autoBody('hi') })
+  assert.equal(response.status, 403)
+  assert.equal((await response.json()).error.code, 'MODEL_DENIED')
+  assert.equal(directCalls, 0)
+})
+
 test('createAutoFetch hands an image budget overflow back instead of billing the API pool', async () => {
   let cooled = 0
   let directCalls = 0
@@ -1565,6 +1670,22 @@ test('classifyAcpError tells a dead key from a spent pool and a missing CLI', ()
   assert.equal(classifyAcpError(withCode('ACP_UNAVAILABLE')), 'unavailable')
   // Anything else stays an error for the caller instead of being retried.
   assert.equal(classifyAcpError(withCode('BAD_REQUEST', 400, 'nope')), 'other')
+})
+
+test('classifyAcpError splits a usage limit by the billing snapshot', () => {
+  const { classifyAcpError } = _internal
+  const limited = Object.assign(new Error("You're out of Vibe allowance."), {
+    code: 'USAGE_LIMIT',
+    status: 402,
+    data: { model: 'mistral-large-4-0', reason: 'usage_limit' },
+  })
+  assert.equal(classifyAcpError(limited, { vibeExhausted: false }), 'model_denied')
+  assert.equal(classifyAcpError(limited, { vibeExhausted: true }), 'quota')
+  assert.equal(classifyAcpError(limited), 'quota')
+  assert.equal(
+    classifyAcpError(Object.assign(new Error('allowance spent'), { code: 'USAGE_LIMIT', status: 402 })),
+    'quota',
+  )
 })
 
 const sseResponse = (body) => new Response(body, {

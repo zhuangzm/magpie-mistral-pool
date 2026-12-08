@@ -185,6 +185,7 @@ Sign-in URLs are validated before use: the browser's `sign_in_url` must be the *
 - The `direct` engine never pretends to be a Vibe client to reach the `$300` pool.
 - The `auto` engine spends the **$300 Monthly Vibe** allowance first and only falls back to the **$30 API allowance** when ACP cannot take the request (402, no CLI, a plain API key, or an API-surface model). A 402 parks ACP for 5 min, then a background billing read extends that to `min(reset_at, 6 h)`; a reset or PAYG enabled lifts it automatically. An error that already carries its own status (413 `REPLAY_OVERFLOW`, 429, 400) is returned as-is: it is neither a quota problem nor a fallback trigger.
 - Under `auto` the usage card leads with the pool the next request would actually bill: Vibe while ACP is usable, the API pool once it is not. With `disable_acp_fallback` on, it always counts Vibe.
+- Outside `auto` the usage card bills by what the entry actually spends: a `direct` entry counts **Platform API credits**, an `acp` entry counts **Monthly Vibe**.
 - `/billing/budget` can answer 403 for members without `see_org_inference_usage`. That degrades to showing the plan only; the usage card never breaks.
 
 ## Models

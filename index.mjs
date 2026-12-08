@@ -32,6 +32,7 @@ import {
   baseUrlOf,
   cloneStaticModels,
   consoleApiOf,
+  canonicalModelId,
   identifyKey,
   isStreamBody,
   isApiSurfaceModel,
@@ -45,7 +46,7 @@ import {
   fetchBilling,
   hasRemainingQuota,
   isPoolExhausted,
-  poolForKeyType,
+  poolForEngine,
   selectAutoCountingPool,
   usageFromBilling,
 } from './src/billing.mjs'
@@ -79,6 +80,10 @@ import { createBridgePool, probeCliInstalled } from './src/acp/pool.mjs'
 import { installVibeAcp } from './src/acp/install.mjs'
 
 const KEY_TYPE_TTL_MS = 10 * 60 * 1_000
+// How long a model this account was denied for stays off both pools (pi's
+// cooldown): long enough to stop a hammering client, short enough to survive
+// a plan change without a host restart.
+const MODEL_DENIED_TTL_MS = 30 * 60 * 1_000
 
 // The side-by-side direct entry keeps its documented name; any further direct
 // entry appends its provider id so two ids never render the same label.
@@ -253,6 +258,7 @@ export async function server(input = {}, options = {}) {
       : ACP_FALLBACK_COOLDOWN_MS
   const acpQuotaBlockedUntil = new Map()
   const poolStates = new Map()
+  const modelDeniedUntil = new Map()
   const quotaProbes = new Map()
   let acpUnavailableUntil = 0
   let acpBinaryProbe = null
@@ -310,6 +316,26 @@ export async function server(input = {}, options = {}) {
         setBounded(acpQuotaBlockedUntil, key, Math.max(until, Date.now() + acpFallbackCooldownMs))
       })
       .catch(() => {})
+  }
+
+  // A per-model denial cooldown, keyed by alias-normalized model id so the
+  // wire name and the client's alias for it land on the same entry.
+  const isModelDenied = (key, model) => {
+    const id = canonicalModelId(model)
+    if (!id) return false
+    const entryKey = key + ':' + id
+    const until = modelDeniedUntil.get(entryKey)
+    if (until === undefined) return false
+    if (Date.now() >= until) {
+      modelDeniedUntil.delete(entryKey)
+      return false
+    }
+    return true
+  }
+  const noteModelDenied = (key, model) => {
+    const id = canonicalModelId(model)
+    if (!id) return
+    setBounded(modelDeniedUntil, key + ':' + id, Date.now() + MODEL_DENIED_TTL_MS)
   }
 
   // One bridge pool per entry: a key keeps its vibe-acp child tree until it
@@ -558,7 +584,7 @@ export async function server(input = {}, options = {}) {
           // allowance is spent: nothing may be routed to the $30 pool.
           const counting = engine === 'auto' && !disableAcpFallback()
             ? selectAutoCountingPool(billing, info, { acpAvailable: isAcpUsableNow() })
-            : poolForKeyType(info.keyType)
+            : poolForEngine(engine, info.keyType)
           const usage = usageFromBilling(billing, info, { counting })
           if (usage.signIn === 'expired') {
             // whoami may still be cached; a billing 401 means the key is dead.
@@ -614,6 +640,13 @@ export async function server(input = {}, options = {}) {
               directFetch,
               shouldUseDirect: skipFor,
               canFallback: () => !disableAcpFallback(),
+              deniedFor: (model) => isModelDenied(key, model),
+              vibeExhaustedOf: () => {
+                const state = poolStates.get(key)
+                return state && Date.now() - state.updatedAt < ACP_POOL_STATE_TTL_MS
+                  ? state.vibeExhausted
+                  : undefined
+              },
               onQuotaExhausted: () => {
                 if (acpFallbackCooldownMs > 0) {
                   setBounded(acpQuotaBlockedUntil, key, Date.now() + acpFallbackCooldownMs)
@@ -631,6 +664,7 @@ export async function server(input = {}, options = {}) {
                 keyTypes.delete(key)
                 evictBridge(key)
               },
+              onModelDenied: (error) => noteModelDenied(key, error?.data?.model),
               onSuccess: () => acpQuotaBlockedUntil.delete(key),
               onRoute: (engine, reason) => noteRoute(key, engine, reason),
               isDebug: () => readBoolOption('acp_debug', options.debug),

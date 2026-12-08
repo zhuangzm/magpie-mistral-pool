@@ -11,6 +11,7 @@ import { findExecutableInPath, isVibeAcpAvailable } from '../src/acp/config.mjs'
 import { ownVibeAcpPath } from '../src/acp/install.mjs'
 import { JsonRpcPeer } from '../src/acp/jsonrpc.mjs'
 import { DEFAULT_MAX_REPLAY_BYTES, buildReplayText, positiveBudget, toPromptBlocks } from '../src/acp/openai.mjs'
+import { mapError } from '../src/acp/turn.mjs'
 
 const here = fileURLToPath(new URL('.', import.meta.url))
 const fake = join(here, '..', 'fixtures', 'fake-vibe-acp.mjs')
@@ -462,6 +463,38 @@ test('ACP maps a 402 prompt failure to a quota error', async () => {
         payload: payload({ messages: [{ role: 'user', content: 'TRIGGER_402' }] }),
       })),
       (error) => error?.status === 402 && error?.code === 'AUTH_OR_QUOTA',
+    )
+  } finally {
+    await acp.dispose()
+  }
+})
+
+test('mapError splits a usage-limit denial from a plain rate limit', () => {
+  const limited = mapError({
+    rpc: {
+      code: -31001,
+      message: "You're out of Vibe allowance. It resets soon.",
+      data: { provider: 'mistral', model: 'mistral-large-4-0', reason: 'usage_limit', resetAt: '2026-12-01T00:00:00Z' },
+    },
+  })
+  assert.equal(limited.code, 'USAGE_LIMIT')
+  assert.equal(limited.status, 402)
+  assert.equal(limited.data?.model, 'mistral-large-4-0')
+  const rate = mapError({ rpc: { code: -31001, message: 'Rate limit exceeded for requests' } })
+  assert.equal(rate.code, 'RATE_LIMIT')
+  assert.equal(rate.status, 429)
+  assert.equal(rate.data, undefined)
+})
+
+test('a wire usage limit keeps its model payload through the bridge', async () => {
+  const acp = bridge()
+  try {
+    await assert.rejects(
+      acp.fetch('https://api.mistral.ai/v1/chat/completions', request({
+        session: 'usage-limit-1',
+        payload: payload({ messages: [{ role: 'user', content: 'TRIGGER_USAGE_LIMIT' }] }),
+      })),
+      (error) => error?.code === 'USAGE_LIMIT' && error?.status === 402 && error?.data?.model === 'mistral-large-4-0',
     )
   } finally {
     await acp.dispose()
