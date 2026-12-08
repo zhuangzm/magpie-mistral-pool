@@ -126,6 +126,7 @@ vibe-acp --version
 | `maxImageBytes` | 8388608 | 单次请求全部内联图片的 base64 累计字节上限（8 MiB）；超限同样 413，绝不静默丢图 |
 | `maxTotalBytes` | 12582912 (+65536) | 文本重放与图片合计的硬上限，默认 `maxReplayBytes + maxImageBytes + 64 KiB`；无图片时跳过该项，避免纯文本卡在边界 |
 | `firstOutputMs` | 720000 | 首字节预算 |
+| `catalogWaitMs` | 15000 | `session/new` 未提供 thinking 档位时，等待 vibe-acp 下载账号模型目录的窗口；`session/update` 推送档位或目录缓存落盘即提前结束，超时静默沿用静态档位表（不报错、不重试） |
 | `idleMs` | 300000 | 流式 chunk 之间的空闲预算 |
 | `includeApiSurface` | `false` | 是否放出 `codestral` / `ministral` / `pixtral`；也可在 Magpie 面板的 `Show API-surface models` 开关实时切换 |
 | `contextShaping` | `true` | `auto` / `acp` 向宿主公布 Vibe 压缩阈值减 16K（小窗口按 10% 封顶）后的窗口；`direct` 始终用原始窗口，设 `false` 可整体回退 |

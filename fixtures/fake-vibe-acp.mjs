@@ -30,6 +30,10 @@ const thinkingLevels = thinkingFlag
   ? thinkingFlag.split('=').slice(1).join('=').split(',').map((value) => value.trim()).filter(Boolean)
   : null
 const fullCapabilities = process.argv.includes('--capabilities=full')
+// --catalog-late=<ms> simulates the account catalog landing late: the session
+// is created before it, so configOptions start empty and the real thinking
+// levels only arrive as a config_option_update after the delay.
+const catalogLateMs = Number(process.argv.find((arg) => arg.startsWith('--catalog-late='))?.split('=')[1]) || 0
 const sessionStoreFlag = process.argv.find((arg) => arg.startsWith('--session-store='))
 const sessionStorePath = sessionStoreFlag ? sessionStoreFlag.split('=').slice(1).join('=') : null
 let loadedUsage = null
@@ -475,13 +479,33 @@ async function handle(message) {
     cumulative.steps = 0
     currentThinking = null
     rememberSessionId('fake-session')
+    if (catalogLateMs > 0) {
+      setTimeout(() => {
+        notify('session/update', {
+          sessionId: 'fake-session',
+          update: {
+            sessionUpdate: 'config_option_update',
+            configOptions: [{
+              id: 'thinking',
+              currentValue: 'low',
+              options: [{ value: 'minimal' }, { value: 'low' }, { value: 'high' }],
+            }],
+          },
+        })
+      }, catalogLateMs)
+    }
+    const initialOptions = catalogLateMs > 0 || !thinkingLevels
+      ? []
+      : [{
+        id: 'thinking',
+        currentValue: thinkingLevels[thinkingLevels.length - 1],
+        options: thinkingLevels.map((value) => ({ value })),
+      }]
     send({
       id,
       result: {
         sessionId: 'fake-session',
-        configOptions: thinkingLevels
-          ? [{ id: 'thinking', currentValue: thinkingLevels[thinkingLevels.length - 1], options: thinkingLevels.map((value) => ({ value })) }]
-          : [],
+        configOptions: initialOptions,
       },
     })
     return

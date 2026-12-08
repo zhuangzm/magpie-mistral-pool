@@ -2223,3 +2223,68 @@ test('a changed system prompt does not resume the persisted session', async () =
     await acp.dispose()
   }
 })
+
+// ---- catalog readiness wait -------------------------------------------------
+
+test('a late catalog update is harvested instead of falling back', async () => {
+  const acp = bridge({
+    vibeAcpArgs: [fake, '--capabilities=full', '--catalog-late=200'],
+    catalogWaitMs: 5_000,
+  })
+  try {
+    const started = Date.now()
+    const res = await acp.fetch('https://api.mistral.ai/v1/chat/completions', request({
+      session: 'catalog-late',
+      payload: payload(),
+    }))
+    assert.equal(res.status, 200)
+    await res.text()
+    // The wait ended early on the pushed configOptions, well inside its
+    // window, and the observed levels replaced the curated fallback.
+    assert.ok(Date.now() - started < 4_500)
+    assert.deepEqual(acp.offeredThinking.get('mistral-medium-latest'), ['minimal', 'low', 'high'])
+  } finally {
+    await acp.dispose()
+  }
+})
+
+test('a missing catalog falls back to the static table after the window', async () => {
+  const acp = bridge({
+    vibeAcpArgs: [fake, '--capabilities=full'],
+    catalogWaitMs: 400,
+  })
+  try {
+    const started = Date.now()
+    const res = await acp.fetch('https://api.mistral.ai/v1/chat/completions', request({
+      session: 'catalog-missing',
+      payload: payload(),
+    }))
+    const text = await res.text()
+    assert.equal(res.status, 200)
+    // The window was actually waited out, then the request went through on
+    // the curated table without an error and without a retry.
+    assert.ok(Date.now() - started >= 350)
+    assert.equal(acp.offeredThinking.size, 0)
+    assert.match(text, /effort=high/)
+  } finally {
+    await acp.dispose()
+  }
+})
+
+test('a child without session capabilities does not wait for the catalog', async () => {
+  const acp = bridge()
+  try {
+    const started = Date.now()
+    const res = await acp.fetch('https://api.mistral.ai/v1/chat/completions', request({
+      session: 'catalog-old',
+      payload: payload(),
+    }))
+    assert.equal(res.status, 200)
+    await res.text()
+    // An older child never pushes thinking options, so the default window
+    // must not be paid on every fresh conversation.
+    assert.ok(Date.now() - started < 5_000)
+  } finally {
+    await acp.dispose()
+  }
+})

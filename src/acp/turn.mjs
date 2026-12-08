@@ -22,6 +22,11 @@ export const DEFAULT_ORPHAN_TURN_MS = 10 * 60 * 1_000
 export const DEFAULT_RELAY_MS = 45_000
 export const DEFAULT_CANCEL_SETTLE_MS = 5_000
 export const DEFAULT_MAX_SESSIONS = 8
+// vibe-acp downloads the account's model catalog a few seconds after its
+// first session/new; this matches its own fetch timeout
+// (MODEL_CATALOG_FETCH_TIMEOUT_S), so waiting longer than the child would
+// is pointless.
+export const DEFAULT_CATALOG_WAIT_MS = 15_000
 const MAX_TOOL_TEXT_BYTES = 256 * 1024
 export const PARK_SETTLE_MS = 150
 export const AWAIT_TOOL = 'magpie_await_result'

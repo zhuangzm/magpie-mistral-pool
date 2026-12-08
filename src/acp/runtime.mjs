@@ -49,6 +49,7 @@ import {
   AWAIT_TOOL,
   AcpError,
   Conversation,
+  DEFAULT_CATALOG_WAIT_MS,
   DEFAULT_CANCEL_SETTLE_MS,
   DEFAULT_FIRST_OUTPUT_MS,
   DEFAULT_MAX_SESSIONS,
@@ -122,6 +123,10 @@ export class AcpBridge {
     // replaying the whole transcript. It lives next to the sessions dir, never
     // inside vibe's own save_dir.
     this.mapPath = join(dirname(this.sessionsDir), 'session-map.json')
+    // The account catalog cache is bucketed by the key principal's hash; the
+    // catalog wait below reads the same bucket vibe-acp's own catalog code
+    // does.
+    this.catalogKey = keyId.slice(0, 32)
     this.conversations = new Map()
     this.mutexes = new Map()
     this.activeRequests = 0
@@ -671,6 +676,10 @@ export class AcpBridge {
       }
       conv.sessionId = created.sessionId
       this.#noteConfigOptions(conv, created.configOptions)
+      // A session created before the account catalog lands offers no thinking
+      // option at all; a modern child gets a bounded window to catch up
+      // before the curated table silently stands in for it.
+      await this.#waitForCatalogOptions(conv, vibeHome, signal)
       conv.alive = true
       scheduleOrphanRunnerCleanup()
       return false
@@ -717,6 +726,40 @@ export class AcpBridge {
   #thinkingOptionOffered(conv) {
     return Array.isArray(conv.configOptions)
       && conv.configOptions.some((option) => option?.id === 'thinking' && Array.isArray(option.options))
+  }
+
+  // vibe-acp downloads the account's model catalog a few seconds after its
+  // first session/new; a session created before that lands offers no thinking
+  // option at all. A modern child pushes the real configOptions once the
+  // catalog arrives, so it gets a bounded window here to catch up before the
+  // curated table silently stands in. The levels themselves only ever come
+  // from configOptions; the catalog file on disk is just an auxiliary
+  // early-exit signal, and a timeout neither fails nor retries the request.
+  async #waitForCatalogOptions(conv, vibeHome, signal) {
+    if (this.#thinkingOptionOffered(conv)) return
+    // Older children never push a thinking option, so waiting would only add
+    // latency to every fresh conversation.
+    if (!conv.capabilities?.sessionCapabilities) return
+    const deadline = Date.now() + this.#catalogWaitMs()
+    while (Date.now() < deadline) {
+      if (this.#thinkingOptionOffered(conv)) return
+      if (await this.#catalogOnDisk(vibeHome)) return
+      throwIfAborted(signal)
+      await delay(Math.min(250, Math.max(1, deadline - Date.now())))
+    }
+  }
+
+  #catalogWaitMs() {
+    return Number(this.options.catalogWaitMs) > 0 ? Number(this.options.catalogWaitMs) : DEFAULT_CATALOG_WAIT_MS
+  }
+
+  async #catalogOnDisk(vibeHome) {
+    try {
+      const entries = JSON.parse(await readFile(join(vibeHome, 'model_catalog_cache.json'), 'utf8'))
+      return Boolean(entries?.[this.catalogKey]?.payload)
+    } catch {
+      return false
+    }
   }
 
   // Tools ride along as MCP servers, so a new toolset needs a new session —
