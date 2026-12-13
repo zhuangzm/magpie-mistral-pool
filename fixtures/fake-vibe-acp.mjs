@@ -30,6 +30,10 @@ const thinkingLevels = thinkingFlag
   ? thinkingFlag.split('=').slice(1).join('=').split(',').map((value) => value.trim()).filter(Boolean)
   : null
 const fullCapabilities = process.argv.includes('--capabilities=full')
+// --empty-thinking simulates a child that answers the thinking query with an
+// option carrying no levels at all: present, definitive, but offering nothing
+// that a retune could set.
+const emptyThinking = process.argv.includes('--empty-thinking')
 // --catalog-late=<ms> simulates the account catalog landing late: the session
 // is created before it, so configOptions start empty and the real thinking
 // levels only arrive as a config_option_update after the delay.
@@ -527,7 +531,13 @@ async function handle(message) {
         })
       }, catalogLateMs)
     }
-    const initialOptions = catalogLateMs > 0 || !thinkingLevels
+    const initialOptions = emptyThinking
+      ? [{
+        id: 'thinking',
+        currentValue: 'high',
+        options: [],
+      }]
+      : catalogLateMs > 0 || !thinkingLevels
       ? []
       : [{
         id: 'thinking',

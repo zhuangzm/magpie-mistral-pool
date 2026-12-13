@@ -1805,6 +1805,63 @@ test('a later session resolves effort against the levels the bridge harvested', 
   }
 })
 
+test('an empty thinking level list is not offered and reshapes on effort change', async () => {
+  const acp = bridge({ vibeAcpArgs: [fake, '--capabilities=full', '--empty-thinking'] })
+  try {
+    const first = await acp.fetch('https://api.mistral.ai/v1/chat/completions', request({
+      session: 'empty-thinking-1',
+      payload: payload({ messages: [{ role: 'user', content: 'hello' }] }),
+      effortHeader: 'off',
+    }))
+    assert.equal(first.status, 200)
+    // The empty list never feeds the harvested level table, so effort resolves
+    // against the static one; "off" is a real level there.
+    assert.match(await first.text(), /ok:turn=1:effort=off:sess=1:replay=0/)
+    const conv = [...acp.conversations.values()][0]
+    const pid = conv.child?.pid
+    assert.ok(pid, 'expected a live child')
+
+    const second = await acp.fetch('https://api.mistral.ai/v1/chat/completions', request({
+      session: 'empty-thinking-1',
+      payload: payload({
+        messages: [
+          { role: 'user', content: 'hello' },
+          { role: 'assistant', content: 'ok:turn=1' },
+          { role: 'user', content: 'and again' },
+        ],
+      }),
+      effortHeader: 'high',
+    }))
+    assert.equal(second.status, 200)
+    // The empty list is a definitive answer, not an offer: the effort change
+    // cannot retune in place, so it falls back to the v0.2.7 reshape path —
+    // a respawned child whose spawn-time TOML carries the requested level.
+    assert.match(await second.text(), /ok:turn=1:effort=high:sess=1:replay=0/)
+    assert.notEqual(conv.child?.pid, pid)
+  } finally {
+    await acp.dispose()
+  }
+})
+
+test('an empty thinking level list does not wait for the catalog', async () => {
+  const acp = bridge({ vibeAcpArgs: [fake, '--capabilities=full', '--empty-thinking'] })
+  try {
+    const startedAt = Date.now()
+    const res = await acp.fetch('https://api.mistral.ai/v1/chat/completions', request({
+      session: 'empty-thinking-2',
+      payload: payload({ messages: [{ role: 'user', content: 'hello' }] }),
+    }))
+    assert.equal(res.status, 200)
+    await res.text()
+    // The pre-fix read "an array counts as offered" only for the catalog wait:
+    // an empty list with no catalog on disk used to burn the full 15s window
+    // before giving up. A definitive empty answer must return immediately.
+    assert.ok(Date.now() - startedAt < 10_000, 'the empty thinking option must not trigger the catalog wait')
+  } finally {
+    await acp.dispose()
+  }
+})
+
 const capable = () => bridge({ vibeAcpArgs: [fake, '--capabilities=full', '--thinking=off,low,high,max'] })
 
 const toolNamed = (name) => ({

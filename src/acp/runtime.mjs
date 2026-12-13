@@ -729,6 +729,14 @@ export class AcpBridge {
   }
 
   #thinkingOptionOffered(conv) {
+    if (!Array.isArray(conv.configOptions)) return false
+    const thinking = conv.configOptions.find((option) => option?.id === 'thinking')
+    return Array.isArray(thinking?.options) && thinking.options.length > 0
+  }
+
+  // An empty level list is the child's definitive answer too: there is no
+  // catalog to wait for behind it, and nothing that a retune could reach.
+  #thinkingOptionDefinitive(conv) {
     return Array.isArray(conv.configOptions)
       && conv.configOptions.some((option) => option?.id === 'thinking' && Array.isArray(option.options))
   }
@@ -741,13 +749,13 @@ export class AcpBridge {
   // from configOptions; the catalog file on disk is just an auxiliary
   // early-exit signal, and a timeout neither fails nor retries the request.
   async #waitForCatalogOptions(conv, vibeHome, signal) {
-    if (this.#thinkingOptionOffered(conv)) return
+    if (this.#thinkingOptionDefinitive(conv)) return
     // Older children never push a thinking option, so waiting would only add
     // latency to every fresh conversation.
     if (!conv.capabilities?.sessionCapabilities) return
     const deadline = Date.now() + this.#catalogWaitMs()
     while (Date.now() < deadline) {
-      if (this.#thinkingOptionOffered(conv)) return
+      if (this.#thinkingOptionDefinitive(conv)) return
       if (await this.#catalogOnDisk(vibeHome)) return
       throwIfAborted(signal)
       await delay(Math.min(250, Math.max(1, deadline - Date.now())))
