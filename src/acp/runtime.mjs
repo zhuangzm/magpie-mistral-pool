@@ -544,6 +544,7 @@ export class AcpBridge {
       mkdirSync(workDir, { recursive: true })
       mkdirSync(this.sessionsDir, { recursive: true })
       conv.workDir = workDir
+      conv.vibeHome = vibeHome
 
       const serverName = this.serverName
       const tenantKey = randomBytes(12).toString('hex')
@@ -814,6 +815,11 @@ export class AcpBridge {
       // The replacement session bills from zero again, exactly like a reset.
       conv.reportedUsage = { inputTokens: 0, outputTokens: 0, cachedReadTokens: 0, steps: -1 }
       this.#noteConfigOptions(conv, created.configOptions)
+      // The replacement session was created before the account catalog could
+      // land on a cold child; give it the same bounded catch-up window as a
+      // fresh conversation, so a missing thinking option here never silences
+      // the retune below.
+      await this.#waitForCatalogOptions(conv, conv.vibeHome, signal)
       // The new session inherits the spawn-time thinking level, so a request
       // that changed tools and effort together still needs the retune here.
       if (conv.spawnEffort !== effort && this.#thinkingOptionOffered(conv)) {
@@ -1009,6 +1015,9 @@ export class AcpBridge {
     // conversation for the next request to trip over.
     conv.sessionId = entry.sessionId
     this.#noteConfigOptions(conv, loaded?.configOptions)
+    // A recycled child may not have its catalog yet either; wait for the
+    // thinking option before the retune below judges whether one exists.
+    await this.#waitForCatalogOptions(conv, conv.vibeHome, signal)
     // The persisted session may still carry the thinking level it was saved
     // with; whether a resume re-applies the child's spawn-time default
     // instead is not observable from here. One idempotent retune keeps the
@@ -1507,6 +1516,7 @@ export class AcpBridge {
     conv.turn = undefined
     conv.loadHarvest = undefined
     conv.activePrompt = undefined
+    conv.vibeHome = undefined
     conv.alive = false
     conv.opening = false
     if (conv.tenantKey) {

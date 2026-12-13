@@ -2604,3 +2604,161 @@ test('a child without session capabilities does not wait for the catalog', async
     await acp.dispose()
   }
 })
+
+// ---- catalog wait on the swap and resume paths ------------------------------
+
+test('a toolset swap waits for a late catalog and still lands the new effort', async () => {
+  const acp = bridge({
+    vibeAcpArgs: [fake, '--capabilities=full', '--catalog-late=200'],
+    catalogWaitMs: 5_000,
+  })
+  try {
+    const first = await acp.fetch('https://api.mistral.ai/v1/chat/completions', request({
+      session: 'swap-late-1',
+      payload: payload({ messages: [{ role: 'user', content: 'hello' }], tools: [toolNamed('read')] }),
+    }))
+    assert.equal(first.status, 200)
+    await first.text()
+
+    const second = await acp.fetch('https://api.mistral.ai/v1/chat/completions', request({
+      session: 'swap-late-1',
+      payload: payload({
+        messages: [
+          { role: 'user', content: 'hello' },
+          { role: 'assistant', content: 'ok:turn=1' },
+          { role: 'user', content: 'with other tools' },
+        ],
+        tools: [toolNamed('write')],
+      }),
+      effortHeader: 'low',
+    }))
+    assert.equal(second.status, 200)
+    // The replacement session was created before the catalog push reached it,
+    // so the swap waited for the push and the retune landed; without the wait
+    // the new session would silently keep the spawn-time "high".
+    assert.match(await second.text(), /ok:turn=2:effort=low:sess=2:replay=1/)
+  } finally {
+    await acp.dispose()
+  }
+})
+
+test('a resumed session waits for a late catalog and still lands the new effort', async () => {
+  const base = loadableBase()
+  const mk = () => bridge({
+    sessionsDir: base,
+    vibeAcpArgs: [fake, '--capabilities=full', '--catalog-late=200', `--session-store=${join(base, 'store.json')}`],
+    catalogWaitMs: 5_000,
+  })
+  const first = mk()
+  const r1 = await first.fetch('https://api.mistral.ai/v1/chat/completions', request({
+    session: 'resume-late-1',
+    payload: payload({ messages: [{ role: 'user', content: 'hello' }] }),
+  }))
+  await r1.text()
+  await first.dispose()
+
+  const acp = mk()
+  try {
+    const res = await acp.fetch('https://api.mistral.ai/v1/chat/completions', request({
+      session: 'resume-late-1',
+      payload: payload({
+        messages: [
+          { role: 'user', content: 'hello' },
+          { role: 'assistant', content: 'ok:turn=1' },
+          { role: 'user', content: 'the second question' },
+        ],
+      }),
+      effortHeader: 'off',
+    }))
+    assert.equal(res.status, 200)
+    const text = await res.text()
+    // The recycled child restored the persisted session before the catalog
+    // push reached it; the resume waited for the push and retuned, instead of
+    // silently keeping the persisted "high".
+    assert.match(text, /ok:turn=1:effort=off:sess=0:replay=0/)
+  } finally {
+    await acp.dispose()
+  }
+})
+
+test('a closed catalog window keeps the pre-fix swap semantics', async () => {
+  const acp = bridge({
+    vibeAcpArgs: [fake, '--capabilities=full', '--catalog-late=60_000'],
+    catalogWaitMs: 0,
+  })
+  try {
+    const first = await acp.fetch('https://api.mistral.ai/v1/chat/completions', request({
+      session: 'swap-gate-1',
+      payload: payload({ messages: [{ role: 'user', content: 'hello' }], tools: [toolNamed('read')] }),
+    }))
+    assert.equal(first.status, 200)
+    await first.text()
+    const conv = [...acp.conversations.values()][0]
+    const pid = conv.child.pid
+
+    const started = Date.now()
+    const second = await acp.fetch('https://api.mistral.ai/v1/chat/completions', request({
+      session: 'swap-gate-1',
+      payload: payload({
+        messages: [
+          { role: 'user', content: 'a different opening' },
+          { role: 'user', content: 'with other tools' },
+        ],
+        tools: [toolNamed('write')],
+      }),
+      effortHeader: 'off',
+    }))
+    assert.equal(second.status, 200)
+    const text = await second.text()
+    // Nothing waited: with no harvested levels the swap is not offered at
+    // all, so the v0.2.7 reshape stands — a fresh child whose spawn-time TOML
+    // carries the requested level.
+    assert.match(text, /ok:turn=1:effort=off:sess=1:replay=0/)
+    assert.notEqual(conv.child.pid, pid)
+    assert.ok(Date.now() - started < 5_000, 'a closed catalog window must not stall the swap path')
+  } finally {
+    await acp.dispose()
+  }
+})
+
+test('a closed catalog window keeps the pre-fix resume semantics', async () => {
+  const base = loadableBase()
+  const mk = () => bridge({
+    sessionsDir: base,
+    vibeAcpArgs: [fake, '--capabilities=full', '--catalog-late=60_000', `--session-store=${join(base, 'store.json')}`],
+    catalogWaitMs: 0,
+  })
+  const first = mk()
+  const r1 = await first.fetch('https://api.mistral.ai/v1/chat/completions', request({
+    session: 'resume-gate-1',
+    payload: payload({ messages: [{ role: 'user', content: 'hello' }] }),
+  }))
+  await r1.text()
+  await first.dispose()
+
+  const acp = mk()
+  try {
+    const started = Date.now()
+    const res = await acp.fetch('https://api.mistral.ai/v1/chat/completions', request({
+      session: 'resume-gate-1',
+      payload: payload({
+        messages: [
+          { role: 'user', content: 'hello' },
+          { role: 'assistant', content: 'ok:turn=1' },
+          { role: 'user', content: 'the second question' },
+        ],
+      }),
+      effortHeader: 'off',
+    }))
+    assert.equal(res.status, 200)
+    const text = await res.text()
+    // Nothing waited and no thinking option was offered, so no retune ran:
+    // the persisted level stands, exactly like the pre-fix resume on a cold
+    // child.
+    assert.match(text, /ok:turn=1:effort=high:sess=0:replay=0/)
+    assert.ok(Date.now() - started < 5_000, 'a closed catalog window must not stall the resume path')
+  } finally {
+    await acp.dispose()
+  }
+})
+

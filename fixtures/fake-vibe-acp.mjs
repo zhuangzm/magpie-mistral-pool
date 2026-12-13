@@ -629,6 +629,24 @@ async function handle(message) {
     // fixed mock numbers.
     loadedUsage = { input: 150, output: 12, cached: 0, steps: 2 }
     loadedSessionId = sessionId
+    // A recycled child has not downloaded the account catalog yet either: the
+    // load answers with no thinking option, and the real levels arrive as a
+    // config_option_update once the catalog lands.
+    if (catalogLateMs > 0) {
+      setTimeout(() => {
+        notify('session/update', {
+          sessionId,
+          update: {
+            sessionUpdate: 'config_option_update',
+            configOptions: [{
+              id: 'thinking',
+              currentValue: 'low',
+              options: [{ value: 'minimal' }, { value: 'low' }, { value: 'high' }],
+            }],
+          },
+        })
+      }, catalogLateMs)
+    }
     send({
       id,
       result: {
