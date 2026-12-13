@@ -10,7 +10,7 @@ import { buildChildEnv, cmdShimArgv, prepareVibeHome, pruneSessionsDir, resolveM
 import { findExecutableInPath, isVibeAcpAvailable } from '../src/acp/config.mjs'
 import { ownVibeAcpPath } from '../src/acp/install.mjs'
 import { JsonRpcPeer } from '../src/acp/jsonrpc.mjs'
-import { DEFAULT_MAX_REPLAY_BYTES, buildReplayText, positiveBudget, toPromptBlocks } from '../src/acp/openai.mjs'
+import { DEFAULT_MAX_REPLAY_BYTES, buildReplayText, positiveBudget, promptImages, splitSystem, toPromptBlocks } from '../src/acp/openai.mjs'
 import { mapError } from '../src/acp/turn.mjs'
 
 const here = fileURLToPath(new URL('.', import.meta.url))
@@ -431,6 +431,199 @@ test('ACP parks a client tool call and resumes with its result', async () => {
     const text2 = await res2.text()
     assert.match(text2, /"content":"tool:FILE CONTENTS"/)
     assert.match(text2, /"finish_reason":"stop"/)
+  } finally {
+    await acp.dispose()
+  }
+})
+
+test('splitSystem extracts only the leading system and developer messages', () => {
+  const split = splitSystem([
+    { role: 'system', content: 'first' },
+    { role: 'developer', content: 'notice' },
+    { role: 'user', content: 'question' },
+    { role: 'system', content: 'mid note' },
+  ])
+  assert.equal(split.system, 'first\n\n<harness_notice>\nnotice\n</harness_notice>')
+  assert.equal(split.messages.length, 2)
+  assert.equal(split.messages[0].content, 'question')
+  assert.equal(split.messages[1].role, 'system')
+})
+
+test('toPromptBlocks renders a mid-history system message as an update block', () => {
+  const blocks = toPromptBlocks([{ role: 'system', content: 'LATER NOTE' }])
+  assert.equal(blocks.length, 1)
+  assert.equal(blocks[0].text, '<system_update>\nLATER NOTE\n</system_update>')
+})
+
+test('promptImages picks up images attached to tool results', () => {
+  const images = promptImages([{
+    role: 'tool',
+    content: [
+      { type: 'text', text: 'SHOT' },
+      { type: 'image_url', image_url: { url: 'data:image/png;base64,AAAA' } },
+    ],
+  }])
+  assert.equal(images.length, 1)
+  assert.equal(images[0].mimeType, 'image/png')
+  assert.equal(images[0].data, 'AAAA')
+})
+
+test('ACP accepts a custom tool shape and resumes with its result', async () => {
+  const acp = bridge({ relayAfterMs: 30_000 })
+  try {
+    const tool = {
+      type: 'custom',
+      custom: {
+        name: 'read',
+        description: 'Read a file',
+        input_schema: { type: 'object', properties: { path: { type: 'string' } }, required: ['path'] },
+      },
+    }
+    const first = payload({ messages: [{ role: 'user', content: 'TRIGGER_TOOL' }], tools: [tool] })
+    const res1 = await acp.fetch('https://api.mistral.ai/v1/chat/completions', request({ session: 'custom-tool-1', payload: first }))
+    const text1 = await res1.text()
+    assert.match(text1, /"finish_reason":"tool_calls"/)
+    const match = /"tool_calls":\[\{"index":0,"id":"(call_[^"]+)","type":"function","function":\{"name":"read"/.exec(text1)
+    assert.ok(match, text1)
+    const id = match[1]
+
+    const second = payload({
+      messages: [
+        { role: 'user', content: 'TRIGGER_TOOL' },
+        { role: 'assistant', content: null, tool_calls: [{ id, type: 'function', function: { name: 'read', arguments: '{"path":"hello.txt"}' } }] },
+        { role: 'tool', tool_call_id: id, content: 'FILE CONTENTS' },
+      ],
+      tools: [tool],
+    })
+    const res2 = await acp.fetch('https://api.mistral.ai/v1/chat/completions', request({ session: 'custom-tool-1', payload: second }))
+    const text2 = await res2.text()
+    assert.match(text2, /"content":"tool:FILE CONTENTS"/)
+    assert.match(text2, /"finish_reason":"stop"/)
+  } finally {
+    await acp.dispose()
+  }
+})
+
+test('ACP forwards an image attached to a tool result back to the child', async () => {
+  const acp = bridge({ relayAfterMs: 30_000 })
+  try {
+    const tool = {
+      type: 'function',
+      function: {
+        name: 'read',
+        description: 'Read a file',
+        parameters: { type: 'object', properties: { path: { type: 'string' } }, required: ['path'] },
+      },
+    }
+    const first = payload({ messages: [{ role: 'user', content: 'TRIGGER_TOOL' }], tools: [tool] })
+    const res1 = await acp.fetch('https://api.mistral.ai/v1/chat/completions', request({ session: 'tool-image-1', payload: first }))
+    const text1 = await res1.text()
+    assert.match(text1, /"finish_reason":"tool_calls"/)
+    const match = /"tool_calls":\[\{"index":0,"id":"(call_[^"]+)","type":"function","function":\{"name":"read"/.exec(text1)
+    assert.ok(match, text1)
+    const id = match[1]
+
+    const second = payload({
+      messages: [
+        { role: 'user', content: 'TRIGGER_TOOL' },
+        { role: 'assistant', content: null, tool_calls: [{ id, type: 'function', function: { name: 'read', arguments: '{"path":"hello.txt"}' } }] },
+        {
+          role: 'tool',
+          tool_call_id: id,
+          content: [
+            { type: 'text', text: 'SHOT' },
+            { type: 'image_url', image_url: { url: 'data:image/png;base64,AAAA' } },
+          ],
+        },
+      ],
+      tools: [tool],
+    })
+    const res2 = await acp.fetch('https://api.mistral.ai/v1/chat/completions', request({ session: 'tool-image-1', payload: second }))
+    const text2 = await res2.text()
+    assert.match(text2, /"content":"tool:SHOT/)
+    assert.match(text2, /"finish_reason":"stop"/)
+  } finally {
+    await acp.dispose()
+  }
+})
+
+test('ACP sends a late system message into the warm session as an update block', async () => {
+  const acp = bridge()
+  try {
+    const first = await acp.fetch('https://api.mistral.ai/v1/chat/completions', request({
+      session: 'sys-1',
+      payload: payload({ messages: [{ role: 'user', content: 'first' }] }),
+    }))
+    assert.match(await first.text(), /ok:turn=1:.*:replay=0/)
+
+    const second = await acp.fetch('https://api.mistral.ai/v1/chat/completions', request({
+      session: 'sys-1',
+      payload: payload({
+        messages: [
+          { role: 'user', content: 'first' },
+          { role: 'system', content: 'LATER NOTE' },
+        ],
+      }),
+    }))
+    assert.match(await second.text(), /ok:turn=2:.*:replay=0:body=<\/system_update>/)
+  } finally {
+    await acp.dispose()
+  }
+})
+
+test('a parked turn with a changed toolset rebuilds instead of resuming in place', async () => {
+  const acp = bridge({ relayAfterMs: 30_000 })
+  try {
+    const tool = {
+      type: 'function',
+      function: {
+        name: 'read',
+        description: 'Read a file',
+        parameters: { type: 'object', properties: { path: { type: 'string' } }, required: ['path'] },
+      },
+    }
+    const tool2 = {
+      type: 'function',
+      function: {
+        name: 'scan',
+        description: 'Scan a folder',
+        parameters: { type: 'object', properties: { glob: { type: 'string' } }, required: ['glob'] },
+      },
+    }
+    const first = payload({ messages: [{ role: 'user', content: 'TRIGGER_TOOL' }], tools: [tool] })
+    const res1 = await acp.fetch('https://api.mistral.ai/v1/chat/completions', request({ session: 'tool-swap-1', payload: first }))
+    const text1 = await res1.text()
+    assert.match(text1, /"finish_reason":"tool_calls"/)
+    const match1 = /"tool_calls":\[\{"index":0,"id":"(call_[^"]+)","type":"function","function":\{"name":"read"/.exec(text1)
+    assert.ok(match1, text1)
+    const id = match1[1]
+
+    const second = payload({
+      messages: [
+        { role: 'user', content: 'TRIGGER_TOOL' },
+        { role: 'assistant', content: null, tool_calls: [{ id, type: 'function', function: { name: 'read', arguments: '{"path":"hello.txt"}' } }] },
+        { role: 'tool', tool_call_id: id, content: 'FILE CONTENTS' },
+      ],
+      tools: [tool, tool2],
+    })
+    const res2 = await acp.fetch('https://api.mistral.ai/v1/chat/completions', request({ session: 'tool-swap-1', payload: second }))
+    const text2 = await res2.text()
+    assert.match(text2, /"finish_reason":"tool_calls"/)
+    assert.doesNotMatch(text2, /FILE CONTENTS/)
+    const match2 = /"tool_calls":\[\{"index":0,"id":"(call_[^"]+)","type":"function","function":\{"name":"read"/.exec(text2)
+    assert.ok(match2, text2)
+    assert.notEqual(match2[1], id)
+
+    const third = payload({
+      messages: [
+        ...second.messages,
+        { role: 'assistant', content: null, tool_calls: [{ id: match2[1], type: 'function', function: { name: 'read', arguments: '{"path":"hello.txt"}' } }] },
+        { role: 'tool', tool_call_id: match2[1], content: 'SECOND PASS' },
+      ],
+      tools: [tool, tool2],
+    })
+    const res3 = await acp.fetch('https://api.mistral.ai/v1/chat/completions', request({ session: 'tool-swap-1', payload: third }))
+    assert.match(await res3.text(), /"content":"tool:SECOND PASS"/)
   } finally {
     await acp.dispose()
   }

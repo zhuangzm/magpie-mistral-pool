@@ -34,6 +34,7 @@ import {
   decodeBody,
   digestMessage,
   historyPrefixIntact,
+  imageParts,
   parseChatBody,
   positiveBudget,
   promptImages,
@@ -274,7 +275,11 @@ export class AcpBridge {
       })).digest('hex')
 
       if (conv.turn?.pendingCalls.size > 0) {
-        const same = conv.fingerprint === fingerprint && conv.alive && conv.sessionId
+        // A parked turn can only resume on the exact toolset it was issued
+        // with: a different tool list needs a fresh child with a new catalog.
+        const toolsChanged = JSON.stringify(conv.tools ?? [])
+          !== JSON.stringify(Array.isArray(request.tools) ? request.tools : [])
+        const same = conv.fingerprint === fingerprint && conv.alive && conv.sessionId && !toolsChanged
         if (same && historyPrefixIntact(conv.knownDigests, split.messages) && this.#deliverToolResults(conv, split.messages)) {
           conv.prevDigests = conv.knownDigests
           conv.knownDigests = split.messages.map(digestMessage)
@@ -513,8 +518,8 @@ export class AcpBridge {
     if (reusable) {
       let rest = messages.slice(conv.knownDigests.length)
       while (rest.length > 0 && rest[0]?.role === 'assistant') rest = rest.slice(1)
-      if (rest.length > 0 && rest.some((message) => message?.role === 'user' || message?.role === 'developer')) {
-        return { rebuild: false, input: rest.filter((message) => message?.role === 'user' || message?.role === 'developer') }
+      if (rest.length > 0 && rest.some((message) => message?.role === 'user' || message?.role === 'developer' || message?.role === 'system')) {
+        return { rebuild: false, input: rest.filter((message) => message?.role === 'user' || message?.role === 'developer' || message?.role === 'system') }
       }
     }
     if (conv.alive && conv.sessionId && conv.fingerprint === fingerprint) {
@@ -1185,8 +1190,9 @@ export class AcpBridge {
       const message = byId.get(id)
       pending.delete(id)
       const text = clampToolText(textOf(message.content) || 'OK')
+      const images = imageParts(message.content)
       call.result.resolve({
-        content: [{ type: 'text', text }],
+        content: [{ type: 'text', text }, ...images],
         isError: message.is_error === true || message.isError === true,
       })
     }
