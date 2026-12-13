@@ -204,6 +204,21 @@ test('provider.models advertises the curated thinking variants without a bridge'
   assert.deepEqual(models['deepseek-v4-1-flash-1017'].variants, { low: {}, high: {}, max: {}, none: {} })
 })
 
+test('provider.models advertises the curated variants without a key', async () => {
+  const hooks = await server({}, {})
+  const models = await hooks.provider.models({}, { auth: null })
+  assert.deepEqual(models['mistral-vibe-cli-latest'].variants, { none: {}, high: {} })
+  assert.deepEqual(models['deepseek-v4-1-flash-1017'].variants, { none: {}, low: {}, high: {}, max: {} })
+})
+
+test('variants keep the curated level order with off mapped in place', async () => {
+  const hooks = await server({}, {})
+  const models = await hooks.provider.models({}, { auth: null })
+  assert.deepEqual(Object.keys(models['deepseek-v4-1-flash-1017'].variants), ['none', 'low', 'high', 'max'])
+  assert.deepEqual(Object.keys(models['mistral-large-4-0'].variants), ['low', 'medium', 'high'])
+  assert.deepEqual(Object.keys(models['mistral-vibe-cli-fast'].variants), ['none'])
+})
+
 test('provider.models prefers the thinking levels a live bridge harvested', async () => {
   const vibeHome = join(tmpdir(), 'magpie-plugin-variants-vibe-' + process.pid + '-' + Date.now())
   const sessionsDir = join(tmpdir(), 'magpie-plugin-variants-sess-' + process.pid + '-' + Date.now())

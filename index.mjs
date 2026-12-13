@@ -381,8 +381,9 @@ export async function server(input = {}, options = {}) {
   // and a model the table does not know simply advertises no variants.
   const variantsOf = (levels) => {
     if (!Array.isArray(levels) || levels.length === 0) return undefined
-    const variants = Object.fromEntries(levels.filter((level) => level !== 'off').map((level) => [level, {}]))
-    if (levels.includes('off')) variants.none = {}
+    // Map the levels in their native order, turning 'off' into the host's
+    // 'none' variant in place instead of appending it at the end.
+    const variants = Object.fromEntries(levels.map((level) => [level === 'off' ? 'none' : level, {}]))
     return Object.keys(variants).length > 0 ? variants : undefined
   }
   const withVariants = (models, key) => {
@@ -690,7 +691,7 @@ export async function server(input = {}, options = {}) {
           const advertiseContext = contextShaping() && engine !== 'direct'
           return provider?.models
             ? shapeModels(provider.models, { advertiseContext })
-            : markFallback(cloneStaticModels({ advertiseContext }))
+            : withVariants(markFallback(cloneStaticModels({ advertiseContext })))
         }
         const info = await keyInfoOf(key, signal)
         const models = await loadModels({
