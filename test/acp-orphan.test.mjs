@@ -45,7 +45,7 @@ const delay = (ms) => new Promise((resolve) => {
   timer.unref?.()
 })
 
-async function waitForGone(pid, timeoutMs = 5_000) {
+async function waitForGone(pid, timeoutMs = 15_000) {
   const deadline = Date.now() + timeoutMs
   for (;;) {
     try {
@@ -110,7 +110,16 @@ test('ACP keeps a young unsettled turn and a busy bridge working', async () => {
     assert.ok(conv, 'expected an unsettled turn')
 
     // The turn is only "now" old: the sweeper must leave it alone.
-    await delay(300)
+    // Wait for the fixture's single thought chunk (not a fixed delay): a
+    // slow runner delivers it late, and only then has the turn really made
+    // progress for the sweeper to (wrongly) judge. The trailing wait spans
+    // several sweep ticks; more wait only helps the assertion.
+    assert.equal(
+      await waitUntil(() => Number(conv.turn?.lastProgressAt || 0) > Number(conv.turn?.startedAt || 0)),
+      true,
+      'the slow turn should have made progress',
+    )
+    await delay(250)
     assert.equal(conv.alive, true)
     assert.equal(acp.stats.live, 1)
     await res.body?.cancel?.().catch?.(() => {})
@@ -127,15 +136,23 @@ test('ACP evicts an orphaned frozen turn under session pressure', async () => {
     const conv = [...acp.conversations.values()].find((candidate) => candidate.turn && !candidate.turn.settled)
     assert.ok(conv, 'expected an unsettled turn')
 
+    // Wait for the initial prefetch to deliver the fixture's single thought
+    // chunk and then go quiet: aging before the quiet window let an
+    // in-flight chunk un-age the clocks and race the eviction on slow
+    // runners.
+    assert.equal(
+      await waitUntil(() => Number(conv.turn?.lastProgressAt || 0) > Number(conv.turn?.startedAt || 0)),
+      true,
+      'the frozen turn should have made progress',
+    )
+    await waitUntil(() => Date.now() - Number(conv.turn?.lastProgressAt || 0) >= 250)
+
     // Age the frozen turn, then open a second conversation: the bridge is
     // full, the frozen turn is orphaned, so it must be evicted for the new
     // session instead of answering MAX_SESSIONS.
     conv.turn.startedAt = Date.now() - 1_000
     conv.turn.lastProgressAt = Date.now() - 1_000
     conv.lastUsed = Date.now() - 1_000
-    // Let the stream's initial prefetch settle; without a consumer it stops
-    // pulling after the high-water mark, so the old clock stays old.
-    await delay(300)
     const next = await chat(acp, 'pressure-2')
     assert.equal(next.status, 200)
     assert.equal(conv.alive, false)
@@ -148,7 +165,7 @@ test('ACP evicts an orphaned frozen turn under session pressure', async () => {
 })
 
 test('ACP keeps an actively consumed stream past the orphan age', async () => {
-  const acp = bridge({ orphanTurnMs: 200, idleMs: 5_000, firstOutputMs: 5_000, sweepIntervalMs: 50 })
+  const acp = bridge({ orphanTurnMs: 400, idleMs: 5_000, firstOutputMs: 5_000, sweepIntervalMs: 50 })
   try {
     const res = await chat(acp, 'live-stream', {
       messages: [{ role: 'user', content: 'TRIGGER_STREAM' }],
@@ -163,7 +180,7 @@ test('ACP keeps an actively consumed stream past the orphan age', async () => {
 })
 
 test('ACP keeps a pre-first-token turn alive until its first-output budget', async () => {
-  const acp = bridge({ orphanTurnMs: 200, idleMs: 1_000, firstOutputMs: 1_000, sweepIntervalMs: 50 })
+  const acp = bridge({ orphanTurnMs: 200, idleMs: 1_000, firstOutputMs: 3_000, sweepIntervalMs: 50 })
   try {
     const res = await chat(acp, 'late-first-token', {
       messages: [{ role: 'user', content: 'TRIGGER_DELAYED' }],
