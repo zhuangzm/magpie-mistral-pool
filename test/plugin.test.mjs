@@ -1068,7 +1068,7 @@ test('the control plane speaks as the CLI while chat requests stay anonymous', a
   const hooks = await server({}, optionsFor(state, { engine: 'direct' }))
   await hooks.provider.models({ models: {} }, { auth: { key: KEY } })
   const whoami = state.requests.find((request) => request.path === '/api/vibe/whoami')
-  assert.equal(whoami.headers.get('user-agent'), 'mistral-client-python/Mistral-Vibe/3.1.5')
+  assert.equal(whoami.headers.get('user-agent'), 'mistral-client-python/Mistral-Vibe/3.2.0')
 
   const loader = await hooks.auth.loader(async () => ({ type: 'api', key: KEY }))
   await loader.fetch('http://mock.local/v1/chat/completions', {

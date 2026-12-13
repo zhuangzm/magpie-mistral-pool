@@ -129,7 +129,7 @@ Discover 页读的是社区市场仓 `D:\workspaceAI\plugins` 的 `dist` 分支�
 
 ## 6. 发版前检查清单
 
-- `node --test` 250/250 通过（全部打本地 mock，不耗额度）。
+- `node --test` 全量通过（条数随版本增长，不要在此钉死数字；全部打本地 mock，不耗额度）。
 - `npm pack --dry-run` 的 22 个文件里没有 `docs/`、`test/`、`fixtures/`、`scripts/`、`billing-probe-*.json`、`1201-billing*.json`、`.tmp-shot*.png`。
 - `git status` 干净；`git log -p` 里没有密钥、`VIBE_HOME` 缓存。
 - 两个 README 互链有效，徽章 URL 与 `repository` / `homepage` / `bugs` 都指向真实地址。

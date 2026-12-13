@@ -100,6 +100,7 @@ How the bridge works:
 - Built-in Vibe tools (for example `bash`) are rejected. Only `run_typescript`, `search_tool_functions` and the session's own MCP tools are allowed.
 - If a tool takes longer than `relayAfterMs`, the bridge answers with a `[MAGPIE_RELAY]` notice and exposes `magpie_await_result`, so the model waits instead of re-running the tool.
 - A `tool_choice` in the request (`none` / `required` / a named tool) is forwarded as a `<magpie_tool_choice>` instruction block appended to the end of the prompt. That is prompt-level guidance, not a protocol guarantee — the model may ignore it, and the plugin changes no error semantics and adds no retries because of it.
+- vibe 3.2.x reports a spent plan allowance under `-31001` too; when the error carries `data.reason: usage_limit` the bridge maps it to 402 (with the `resetAt` detail). That mapping has no capability or engine gate — a plain `engine: "acp"` client sees 402 instead of 429 as well, so callers can treat it as a quota condition.
 
 ## Options
 

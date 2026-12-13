@@ -19,7 +19,7 @@ const WORKSPACE_NOT_ELIGIBLE_CODE = 9004
 // The control plane (sign-in, poll, exchange, whoami) expects the CLI's own
 // user agent. Chat requests never carry one. options.signInUserAgent and
 // options.userAgent win over this default.
-export const DEFAULT_SIGN_IN_UA = 'mistral-client-python/Mistral-Vibe/3.1.5'
+export const DEFAULT_SIGN_IN_UA = 'mistral-client-python/Mistral-Vibe/3.2.0'
 const sleep = (ms, signal) =>
   new Promise((resolve, reject) => {
     const timer = setTimeout(() => {

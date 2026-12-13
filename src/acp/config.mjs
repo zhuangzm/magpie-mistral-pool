@@ -216,7 +216,7 @@ export function prepareVibeHome({
     `alias = ${tomlString(spec.id)}`,
     `display_name = ${tomlString(spec.name)}`,
     `thinking = ${tomlString(thinking)}`,
-      `thinking_levels = ${tomlArray(levels)}`,
+    `thinking_levels = ${tomlArray(levels)}`,
     `supports_images = ${spec.supportsImages ? 'true' : 'false'}`,
     `max_context_length = ${spec.maxContextLength}`,
     `auto_compact_threshold = ${spec.autoCompactThreshold}`,
