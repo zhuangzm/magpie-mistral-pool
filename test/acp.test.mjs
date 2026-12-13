@@ -10,7 +10,7 @@ import { buildChildEnv, cmdShimArgv, prepareVibeHome, pruneSessionsDir, resolveM
 import { findExecutableInPath, isVibeAcpAvailable } from '../src/acp/config.mjs'
 import { ownVibeAcpPath } from '../src/acp/install.mjs'
 import { JsonRpcPeer } from '../src/acp/jsonrpc.mjs'
-import { DEFAULT_MAX_REPLAY_BYTES, buildReplayText, positiveBudget, promptImages, splitSystem, toPromptBlocks } from '../src/acp/openai.mjs'
+import { DEFAULT_MAX_REPLAY_BYTES, buildReplayText, normalizeToolChoice, positiveBudget, promptImages, splitSystem, toPromptBlocks } from '../src/acp/openai.mjs'
 import { mapError } from '../src/acp/turn.mjs'
 
 const here = fileURLToPath(new URL('.', import.meta.url))
@@ -624,6 +624,54 @@ test('a parked turn with a changed toolset rebuilds instead of resuming in place
     })
     const res3 = await acp.fetch('https://api.mistral.ai/v1/chat/completions', request({ session: 'tool-swap-1', payload: third }))
     assert.match(await res3.text(), /"content":"tool:SECOND PASS"/)
+  } finally {
+    await acp.dispose()
+  }
+})
+
+test('normalizeToolChoice reads the three shapes and rejects the rest', () => {
+  assert.deepEqual(normalizeToolChoice(' none '), { mode: 'none' })
+  assert.deepEqual(normalizeToolChoice('Required'), { mode: 'required' })
+  assert.deepEqual(normalizeToolChoice({ function: { name: 'read' } }), { mode: 'tool', name: 'read' })
+  assert.deepEqual(normalizeToolChoice({ name: 'scan' }), { mode: 'tool', name: 'scan' })
+  assert.equal(normalizeToolChoice('auto'), undefined)
+  assert.equal(normalizeToolChoice(42), undefined)
+  assert.equal(normalizeToolChoice({ function: {} }), undefined)
+  assert.equal(normalizeToolChoice(undefined), undefined)
+})
+
+test('buildReplayText appends the tool_choice instruction for each mode', () => {
+  const tools = [{ name: 'read', description: 'Read a file', parameters: { type: 'object', properties: {} } }]
+  const base = { system: 'sys', tools, serverName: 'magpie-mistral', history: [], input: [{ role: 'user', content: 'hi' }] }
+  const none = buildReplayText({ ...base, toolChoice: { mode: 'none' } })
+  assert.match(none, /<magpie_tool_choice>\nDo not call any tools for this turn./)
+  assert.ok(none.endsWith('</magpie_tool_choice>'))
+  const required = buildReplayText({ ...base, toolChoice: { mode: 'required' } })
+  assert.match(required, /You must call at least one client tool for this turn/)
+  const named = buildReplayText({ ...base, toolChoice: { mode: 'tool', name: 'read' } })
+  assert.match(named, /You must call the client tool `read` for this turn/)
+  const noTools = buildReplayText({ ...base, tools: [], toolChoice: { mode: 'required' } })
+  assert.doesNotMatch(noTools, /magpie_tool_choice/)
+})
+
+test('toPromptBlocks appends the instruction and counts it against the budget', () => {
+  const blocks = toPromptBlocks([{ role: 'user', content: 'hi' }], { toolChoice: { mode: 'none' } })
+  assert.equal(blocks.at(-1).text, '<magpie_tool_choice>\nDo not call any tools for this turn. Answer directly in text.\n</magpie_tool_choice>')
+  assert.throws(
+    () => toPromptBlocks([{ role: 'user', content: 'hi' }], { maxBytes: 64, toolChoice: { mode: 'none' } }),
+    (error) => error?.status === 413 && error?.code === 'REPLAY_OVERFLOW',
+  )
+})
+
+test('ACP forwards tool_choice into the prompt as a trailing instruction block', async () => {
+  const acp = bridge()
+  try {
+    const res = await acp.fetch('https://api.mistral.ai/v1/chat/completions', request({
+      session: 'choice-1',
+      payload: payload({ messages: [{ role: 'user', content: 'hello' }], tool_choice: 'none' }),
+    }))
+    assert.equal(res.status, 200)
+    assert.match(await res.text(), /body=<\/magpie_tool_choice>/)
   } finally {
     await acp.dispose()
   }

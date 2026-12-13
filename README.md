@@ -97,6 +97,7 @@ vibe-acp --version
 - Magpie 的工具通过回环 Streamable-HTTP MCP server 暴露给 ACP；工具调用以普通 OpenAI `tool_calls` 回到 Magpie，下一条 `role: tool` 消息送回同一个 ACP 会话。
 - 内置 Vibe 工具（例如 `bash`）一律拒绝，只放行 `run_typescript`、`search_tool_functions` 与会话自身的 MCP 工具。
 - 工具耗时超过 `relayAfterMs` 时，桥先回一条 `[MAGPIE_RELAY]` 提示并暴露 `magpie_await_result`，模型等待而不用重跑工具。
+- 请求里的 `tool_choice`（`none` / `required` / 指定工具）会作为一段 `<magpie_tool_choice>` 指令块追加到提示词末尾转发。这是 prompt 级引导，不是协议强制——模型可能不遵守，插件也不据此改变错误语义或引入重试。
 
 ## 选项
 

@@ -39,6 +39,23 @@ export function decodeBody(body) {
   return String(body)
 }
 
+// ACP has no wire field for OpenAI's tool_choice, so it is forwarded as a
+// prompt-level instruction block: best effort, never a protocol guarantee.
+export function normalizeToolChoice(value) {
+  if (typeof value === 'string') {
+    const mode = value.trim().toLowerCase()
+    if (mode === 'none' || mode === 'required') return { mode }
+    return undefined
+  }
+  if (value && typeof value === 'object') {
+    const name = typeof value?.function?.name === 'string'
+      ? value.function.name.trim()
+      : (typeof value?.name === 'string' ? value.name.trim() : '')
+    if (name) return { mode: 'tool', name }
+  }
+  return undefined
+}
+
 export function parseChatBody(body) {
   const raw = typeof body === 'string' ? body : decodeBody(body)
   const parsed = JSON.parse(raw)
@@ -46,6 +63,7 @@ export function parseChatBody(body) {
     model: String(parsed?.model || ''),
     messages: Array.isArray(parsed?.messages) ? parsed.messages : [],
     tools: normalizeTools(parsed?.tools),
+    toolChoice: normalizeToolChoice(parsed?.tool_choice),
     stream: parsed?.stream === true,
     effort: parsed?.reasoning_effort ?? parsed?.reasoning?.effort,
     temperature: Number.isFinite(Number(parsed?.temperature)) ? Number(parsed.temperature) : undefined,
@@ -232,12 +250,35 @@ export function formatToolCatalog(tools, serverName) {
   return lines.join('\n')
 }
 
+// The instruction is appended at the very end of the prompt, where the model
+// weighs it against the tool catalog it just read. required with an empty tool
+// list would be self-contradictory, so it stays silent instead.
+export function formatToolChoice(toolChoice, { tools = [], serverName } = {}) {
+  if (!toolChoice) return ''
+  const group = vibeGroupName(serverName)
+  if (toolChoice.mode === 'none') {
+    return '<magpie_tool_choice>\nDo not call any tools for this turn. Answer directly in text.\n</magpie_tool_choice>'
+  }
+  if (toolChoice.mode === 'required') {
+    if (tools.length === 0) return ''
+    return `<magpie_tool_choice>\nYou must call at least one client tool for this turn via \`run_typescript\` (await tools.${group}.<name>(args)).\n</magpie_tool_choice>`
+  }
+  if (toolChoice.mode === 'tool' && toolChoice.name) {
+    const names = programmaticNames(tools)
+    const fallback = String(toolChoice.name).replace(/[^A-Za-z0-9_$]/g, '_') || '_'
+    const fnName = names.get(toolChoice.name) ?? (/^[0-9]/.test(fallback) ? `_${fallback}` : fallback)
+    return `<magpie_tool_choice>\nYou must call the client tool \`${toolChoice.name}\` for this turn via \`run_typescript\` using \`await tools.${group}.${fnName}(args)\`.\n</magpie_tool_choice>`
+  }
+  return ''
+}
+
 export function buildReplayText({
   system,
   tools,
   serverName,
   history,
   input,
+  toolChoice,
   maxBytes = DEFAULT_MAX_REPLAY_BYTES,
 }) {
   const context = [
@@ -252,6 +293,7 @@ export function buildReplayText({
   const header = `${context}${catalog ? `\n\n${catalog}` : ''}${system ? `\n\n<magpie_system>\n${system}\n</magpie_system>` : ''}`
   const historyText = renderTranscript(history)
   const inputText = renderTranscript(input) || `<user>\n${EMPTY_INPUT}\n</user>`
+  const choiceText = formatToolChoice(toolChoice, { tools, serverName })
   if (historyText && Buffer.byteLength(historyText, 'utf8') > maxBytes) {
     throw replayOverflowError('history', maxBytes)
   }
@@ -259,6 +301,7 @@ export function buildReplayText({
     header,
     historyText ? `<magpie_history>\n${historyText}\n</magpie_history>` : '',
     `<magpie_input>\n${inputText}\n</magpie_input>`,
+    choiceText,
   ].filter(Boolean).join('\n\n')
   if (Buffer.byteLength(combined, 'utf8') > maxBytes + 64 * 1024) {
     throw replayOverflowError('replay', maxBytes + 64 * 1024)
@@ -314,6 +357,9 @@ export function toPromptBlocks(messages, {
   maxImages = DEFAULT_MAX_IMAGES,
   maxImageBytes = DEFAULT_MAX_IMAGE_BYTES,
   maxTotalBytes = maxBytes + maxImageBytes + 64 * 1024,
+  toolChoice,
+  tools = [],
+  serverName,
 } = {}) {
   const blocks = []
   const images = []
@@ -334,6 +380,13 @@ export function toPromptBlocks(messages, {
     }
   }
   if (blocks.length === 0) blocks.push({ type: 'text', text: `<user>\n${EMPTY_INPUT}\n</user>` })
+  const choiceText = formatToolChoice(toolChoice, { tools, serverName })
+  if (choiceText) {
+    const bytes = Buffer.byteLength(choiceText, 'utf8')
+    if (bytes > maxBytes - used) throw replayOverflowError('input', maxBytes)
+    blocks.push({ type: 'text', text: choiceText })
+    used += bytes
+  }
   checkImageBudget(images, { maxImages, maxImageBytes, textBytes: used, maxTotalBytes })
   return blocks
 }

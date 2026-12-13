@@ -363,8 +363,8 @@ export class AcpBridge {
       let blocks
       if (plan.rebuild || plan.softRebuild) {
         const replayText = plan.softRebuild
-          ? `${SOFT_REPLAY_NOTE}\n\n${buildReplayText({ system: split.system, tools: request.tools, serverName: conv.serverName, history: plan.history, input: plan.input, maxBytes: this.maxReplayBytes })}`
-          : buildReplayText({ system: split.system, tools: request.tools, serverName: conv.serverName, history: plan.history, input: plan.input, maxBytes: this.maxReplayBytes })
+          ? `${SOFT_REPLAY_NOTE}\n\n${buildReplayText({ system: split.system, tools: request.tools, serverName: conv.serverName, history: plan.history, input: plan.input, toolChoice: request.toolChoice, maxBytes: this.maxReplayBytes })}`
+          : buildReplayText({ system: split.system, tools: request.tools, serverName: conv.serverName, history: plan.history, input: plan.input, toolChoice: request.toolChoice, maxBytes: this.maxReplayBytes })
         const replayImages = spec.supportsImages ? promptImages(plan.input) : []
         // Refuse an over-budget image set before it reaches the child: the
         // gateway can strip history images and retry, but it cannot recover
@@ -383,6 +383,9 @@ export class AcpBridge {
           maxImages: this.maxImages,
           maxImageBytes: this.maxImageBytes,
           maxTotalBytes: this.maxTotalBytes,
+          toolChoice: request.toolChoice,
+          tools: request.tools,
+          serverName: conv.serverName,
         })
       }
 
