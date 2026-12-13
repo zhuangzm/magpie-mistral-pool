@@ -292,6 +292,10 @@ export function mapError(error) {
     if (data?.reason === 'usage_limit') return new AcpError(message, 'USAGE_LIMIT', 402, data)
     return new AcpError(message, 'RATE_LIMIT', 429)
   }
+  // vibe 3.2.3 says it directly: this account's plan does not include the
+  // model. Upstream deliberately avoids -31001 so it cannot be mistaken for a
+  // spent allowance; the payload carries the model and the reason.
+  if (code === -31012) return new AcpError(message, 'MODEL_REQUIRES_UPGRADE', 403, rpc?.data)
   if (code === -31004) return new AcpError(message, 'CONTEXT_WINDOW', 400)
   if (code === -31005) return new AcpError(message, 'REFUSAL', 400)
   if (/\b402\b|billing|budget exhausted|insufficient|quota|credit/i.test(message)) return new AcpError(message, 'QUOTA', 402)

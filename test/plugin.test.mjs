@@ -1363,6 +1363,38 @@ test('createAutoFetch hands a model denial back without touching either pool', a
   assert.equal(directCalls, 0)
 })
 
+test('createAutoFetch answers a model-upgrade denial without a billing snapshot', async () => {
+  let denied = 0
+  let directCalls = 0
+  const fetchAuto = autoFetchFor({
+    getBridge: () => ({
+      fetch: async () => {
+        throw Object.assign(
+          new Error('This plan does not include mistral-medium-latest. Upgrade to use it.'),
+          {
+            code: 'MODEL_REQUIRES_UPGRADE',
+            status: 403,
+            data: { reason: 'model_requires_upgrade', model: 'mistral-medium-latest' },
+          },
+        )
+      },
+    }),
+    directFetch: async () => {
+      directCalls += 1
+      return new Response('direct', { status: 200 })
+    },
+    onQuotaExhausted: () => { throw new Error('an upgrade denial must not cool the pool down') },
+    onModelDenied: () => { denied += 1 },
+  })
+  const response = await fetchAuto(CHAT_URL, { method: 'POST', body: autoBody('hi') })
+  assert.equal(response.status, 403)
+  const body = await response.json()
+  assert.equal(body.error.code, 'MODEL_DENIED')
+  assert.match(body.error.message, /mistral-medium-latest/)
+  assert.equal(denied, 1)
+  assert.equal(directCalls, 0)
+})
+
 test('createAutoFetch treats an unverifiable usage limit as a spent pool', async () => {
   let cooled = 0
   let directCalls = 0
@@ -1682,6 +1714,15 @@ test('classifyAcpError splits a usage limit by the billing snapshot', () => {
   assert.equal(classifyAcpError(limited, { vibeExhausted: false }), 'model_denied')
   assert.equal(classifyAcpError(limited, { vibeExhausted: true }), 'quota')
   assert.equal(classifyAcpError(limited), 'quota')
+  // vibe 3.2.3's own code needs no snapshot: upstream already disambiguated.
+  assert.equal(
+    classifyAcpError(Object.assign(new Error('upgrade required'), {
+      code: 'MODEL_REQUIRES_UPGRADE',
+      status: 403,
+      data: { model: 'mistral-medium-latest', reason: 'model_requires_upgrade' },
+    })),
+    'model_denied',
+  )
   assert.equal(
     classifyAcpError(Object.assign(new Error('allowance spent'), { code: 'USAGE_LIMIT', status: 402 })),
     'quota',

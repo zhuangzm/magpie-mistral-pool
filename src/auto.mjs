@@ -185,6 +185,10 @@ export function classifyAcpError(error, ctx = {}) {
     if (ctx.vibeExhausted === false && error?.data?.model) return 'model_denied'
     return 'quota'
   }
+  // -31012 is upstream's own disambiguation of the same family: the pool is
+  // fine, this model just is not in the account's plan. No billing snapshot
+  // is needed to promote it.
+  if (code === 'MODEL_REQUIRES_UPGRADE') return 'model_denied'
   if (status === 402 || code === 'QUOTA') return 'quota'
   if (status === 401 || code === 'AUTH_INVALID' || code === 'AUTH') return 'auth'
   if (ACP_UNAVAILABLE_CODES.has(code)) return 'unavailable'

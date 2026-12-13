@@ -486,6 +486,20 @@ test('mapError splits a usage-limit denial from a plain rate limit', () => {
   assert.equal(rate.data, undefined)
 })
 
+test('mapError maps the model-upgrade denial with its payload', () => {
+  const denied = mapError({
+    rpc: {
+      code: -31012,
+      message: 'This plan does not include mistral-medium-latest. Upgrade to use it.',
+      data: { reason: 'model_requires_upgrade', model: 'mistral-medium-latest' },
+    },
+  })
+  assert.equal(denied.code, 'MODEL_REQUIRES_UPGRADE')
+  assert.equal(denied.status, 403)
+  assert.equal(denied.data?.model, 'mistral-medium-latest')
+  assert.equal(denied.data?.reason, 'model_requires_upgrade')
+})
+
 test('a wire usage limit keeps its model payload through the bridge', async () => {
   const acp = bridge()
   try {
