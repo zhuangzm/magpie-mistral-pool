@@ -933,7 +933,11 @@ export class AcpBridge {
 
   #isSessionNotFound(error) {
     const rpc = error?.rpc
-    if (!rpc || rpc.code !== -32602) return false
+    if (!rpc) return false
+    // vibe 3.2.3 reports an ended session under its own code; older children
+    // surface the same condition as an invalid request carrying the session id.
+    if (rpc.code === -31013) return true
+    if (rpc.code !== -32602) return false
     const data = rpc.data && typeof rpc.data === 'object' ? rpc.data : undefined
     if (data && typeof data.session_id === 'string') return true
     return /session not found/i.test(String(rpc.message ?? ''))
@@ -991,10 +995,11 @@ export class AcpBridge {
       this.log?.('debug', 'session/load reported no cumulative usage; falling back to a fresh session')
       return false
     }
+    // The retune runs before the resume commits. A session that vanished
+    // between the load and the retune is forgotten and rebuilt by this same
+    // request on the warm child, instead of pinning a dead sessionId on the
+    // conversation for the next request to trip over.
     conv.sessionId = entry.sessionId
-    conv.knownDigests = entry.digests
-    conv.fingerprint = fingerprint
-    conv.reportedUsage = base
     this.#noteConfigOptions(conv, loaded?.configOptions)
     // The persisted session may still carry the thinking level it was saved
     // with; whether a resume re-applies the child's spawn-time default
@@ -1007,9 +1012,20 @@ export class AcpBridge {
         await this.#setEffort(conv, effort, signal)
       } catch (error) {
         if (signal?.aborted || error?.code === 'ABORTED') throw error
+        if (this.#isSessionNotFound(error)) {
+          // The child and its connection are fine; only the session is gone,
+          // so no reset — just drop the stale mapping and rebuild here.
+          this.#forgetSession(conv.key)
+          conv.sessionId = undefined
+          this.log?.('debug', `session/load retune found the session gone; rebuilding: ${error?.message ?? String(error)}`)
+          return false
+        }
         this.log?.('debug', `session/load effort retune skipped: ${error?.message ?? String(error)}`)
       }
     }
+    conv.knownDigests = entry.digests
+    conv.fingerprint = fingerprint
+    conv.reportedUsage = base
     this.log?.('debug', `resumed persisted Vibe session ${conv.tag} via session/load`)
     return true
   }

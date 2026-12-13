@@ -37,6 +37,12 @@ const catalogLateMs = Number(process.argv.find((arg) => arg.startsWith('--catalo
 const sessionStoreFlag = process.argv.find((arg) => arg.startsWith('--session-store='))
 const sessionStorePath = sessionStoreFlag ? sessionStoreFlag.split('=').slice(1).join('=') : null
 let loadedUsage = null
+// --retune-not-found=<code> makes the first set_config_option after a
+// successful session/load fail with that JSON-RPC error code, simulating a
+// session that vanished between the load and the effort retune.
+const retuneNotFoundFlag = process.argv.find((arg) => arg.startsWith('--retune-not-found='))
+const retuneNotFoundCode = retuneNotFoundFlag ? Number(retuneNotFoundFlag.split('=')[1]) : 0
+let loadedSessionId = null
 
 function send(value) {
   stdout.write(`${JSON.stringify({ jsonrpc: '2.0', ...value })}\n`)
@@ -503,6 +509,7 @@ async function handle(message) {
     cumulative.output = 0
     cumulative.cached = 0
     cumulative.steps = 0
+    loadedUsage = null
     currentThinking = null
     rememberSession('fake-session', tomlThinking())
     if (catalogLateMs > 0) {
@@ -541,6 +548,17 @@ async function handle(message) {
     return
   }
   if (message.method === 'session/set_config_option') {
+    const requestedSession = String(message.params?.sessionId ?? '')
+    if (retuneNotFoundCode && loadedSessionId && requestedSession === loadedSessionId) {
+      loadedSessionId = null
+      send({
+        id,
+        error: retuneNotFoundCode === -31013
+          ? { code: -31013, message: `Session ended: ${requestedSession}` }
+          : { code: -32602, message: `Session not found: ${requestedSession}`, data: { session_id: requestedSession } },
+      })
+      return
+    }
     if (message.params?.configId === 'thinking') {
       currentThinking = String(message.params?.value ?? '')
       rememberSession(String(message.params?.sessionId ?? ''), currentThinking)
@@ -600,6 +618,7 @@ async function handle(message) {
     // The next prompt continues from that cumulative baseline instead of the
     // fixed mock numbers.
     loadedUsage = { input: 150, output: 12, cached: 0, steps: 2 }
+    loadedSessionId = sessionId
     send({
       id,
       result: {

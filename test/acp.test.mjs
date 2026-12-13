@@ -2301,6 +2301,82 @@ test('a loaded session retunes the effort it was persisted with', async () => {
   }
 })
 
+// vibe 3.2.3 also reports an ended session under its own code; both not-found
+// shapes must heal the same way: the retune finds the session gone, the stale
+// mapping is dropped, and this same request rebuilds on the warm child.
+for (const [label, code] of [['-32602', -32602], ['-31013', -31013]]) {
+  test(`a session vanishing mid-retune rebuilds in the same request (${label})`, async () => {
+    const base = loadableBase()
+    const first = loadable(base)
+    const r1 = await first.fetch('https://api.mistral.ai/v1/chat/completions', request({
+      session: 'retune-gone-1',
+      payload: payload({ messages: [{ role: 'user', content: 'hello' }] }),
+      effortHeader: 'low',
+    }))
+    await r1.text()
+    await first.dispose()
+
+    const logs = []
+    const acp = bridge({
+      sessionsDir: base,
+      vibeAcpArgs: [fake, '--capabilities=full', '--thinking=off,low,high,max', `--session-store=${join(base, 'store.json')}`, `--retune-not-found=${code}`],
+    }, (level, message) => logs.push(`${level}: ${message}`))
+    try {
+      const res = await acp.fetch('https://api.mistral.ai/v1/chat/completions', request({
+        session: 'retune-gone-1',
+        payload: payload({
+          messages: [
+            { role: 'user', content: 'hello' },
+            { role: 'assistant', content: 'ok:turn=1' },
+            { role: 'user', content: 'the second question' },
+          ],
+        }),
+        effortHeader: 'high',
+      }))
+      assert.equal(res.status, 200)
+      const text = await res.text()
+      // The load landed but the retune found the session gone, so this same
+      // request rebuilt on a fresh session (sess=1) carrying the full history
+      // as a normal first prompt, with no client-visible failure.
+      assert.match(text, /ok:turn=1:effort=high:sess=1:replay=0:body=/)
+      assert.ok(logs.some((line) => /session\/load retune found the session gone/.test(line)), logs.join('\n'))
+      // The stale mapping is gone; the entry on disk is the rebuilt session's
+      // (three digests, not the one the recycled entry carried).
+      await acp.syncSessionMap()
+      let map = JSON.parse(readFileSync(acp.mapPath, 'utf8'))
+      assert.equal(map['s:retune-gone-1:plain']?.digests?.length, 3)
+      // The child survived the mid-retune not-found: the conversation is alive
+      // on the same process and the next request needs neither a new session
+      // nor a respawn.
+      const conv = [...acp.conversations.values()].find((entry) => entry.key === 's:retune-gone-1:plain')
+      assert.ok(conv, 'expected the conversation to survive')
+      assert.equal(conv.alive, true)
+      const pid = conv.child?.pid
+      const next = await acp.fetch('https://api.mistral.ai/v1/chat/completions', request({
+        session: 'retune-gone-1',
+        payload: payload({
+          messages: [
+            { role: 'user', content: 'hello' },
+            { role: 'assistant', content: 'ok:turn=1' },
+            { role: 'user', content: 'the second question' },
+            { role: 'assistant', content: 'ok:turn=1:effort=high:sess=1:replay=1:body=repl' },
+            { role: 'user', content: 'a third question' },
+          ],
+        }),
+        effortHeader: 'high',
+      }))
+      assert.equal(next.status, 200)
+      assert.match(await next.text(), /ok:turn=2:effort=high:sess=1:replay=0/)
+      assert.equal(conv.child?.pid, pid)
+      await acp.syncSessionMap()
+      map = JSON.parse(readFileSync(acp.mapPath, 'utf8'))
+      assert.equal(map['s:retune-gone-1:plain']?.digests?.length, 5)
+    } finally {
+      await acp.dispose()
+    }
+  })
+}
+
 test('concurrent conversations both land in the session map', async () => {
   const base = loadableBase()
   const acp = loadable(base)
