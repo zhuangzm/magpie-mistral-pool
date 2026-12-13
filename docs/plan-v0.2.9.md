@@ -98,10 +98,11 @@ v0.2.8 发布终验确认了 10 个提交、285/285、22 文件与 CI 全绿，�
 2. retune；catch 里 abort 照旧重抛；`#isSessionNotFound(error)` → `#forgetSession(conv.key)` + 清掉本次已设的会话状态（`sessionId/knownDigests/fingerprint/reportedUsage` 归零口径同 `#reset`）+ `return false`。**不 `#reset`**：not-found 只说明服务端会话没了，子进程与连接完好，force-kill + 删 runner dir 是浪费。
 3. 其余 retune 失败维持现状（档位漂移到下次 swap/retune，debug 日志）。
 4. 施工时确认：回落路径上 `conv.loadHarvest` 已在收割后复位（不复位则手动清）；`#setEffort` 末行的 `conv.effort = effort` 在失败时不写，无需回滚。
+5.（W-13 结论并入）`#isSessionNotFound` 同时识别 vibe 3.2.3 的 `-31013 SESSION_ENDED`：旧码 `-32602 + data.session_id` 与新码 `-31013` 都按「会话已消失」处理，load 与 retune 两条路径同口径自愈；旧版 CLI（3.2.0/3.2.1）不产生新码，行为不变。
 
 #### W-2.3 验收
 
-- fixture `--session-store` 场景 + 新开关 `--retune-not-found`（load 成功后 `set_config_option` 回 `-32602 + data.session_id`）：断言同请求 200、走新会话（`sess=1`）、`replay=1`、session-map 条目已删、子进程 PID 不变。
+- fixture `--session-store` 场景 + 新开关 `--retune-not-found`（load 成功后 `set_config_option` 回 `-32602 + data.session_id`；参数化再跑一遍 `-31013` 形态）：断言同请求 200、走新会话（`sess=1`）、`replay=1`、session-map 条目已删、子进程 PID 不变。
 - 非 not-found 的 retune 失败仍「不丢弃已恢复会话」（现状测试保持不变）。
 
 ### W-3（P2）：空档位数组不算「已提供」
@@ -215,6 +216,8 @@ v0.2.8 发布终验确认了 10 个提交、285/285、22 文件与 CI 全绿，�
 3. `splitSystem` 改为**只提取开头连续**的 system/developer 块（前缀 while 扫描），中段 system 留在 `messages` 里由 `renderMessage` 的 `<system_update>` 渲染；`#planPrompt` 增量过滤同步纳入 `role === 'system'`（否则中段 system 在增量请求里被丢）。
 4. 升级代价（必须写进发布说明）：中段 system 客户端的 `#conversationKey`（`runtime.mjs:407-413`，hash `split.system + firstUser`）、fingerprint（`:271-274`，`{system, model}`）与 `knownDigests`（`:384-385`）口径都会变 → 升级后首个请求一次软重建（不丢单）；开头连续 system 的客户端（主流形态）逐字节不变。
 
+5.（W-13 结论并入）parked 快路径（`runtime.mjs:276-281`）加 `toolsChanged` 守卫：携带结果但工具列表变更的续接**不走原地交付**（现状会把结果交给旧工具集的温会话），跳过快路径后由既有 `#reset` → 全新 `#open`（新工具集）→ 全量重放接手，结果以 `<tool_result>` 进 replay、图片经本项 `promptImages` 随行——与社区 0.1.11「取消等待 turn + 新会话 + 重放」同语义。补回归：「parked + 变更工具列表 → 子进程换新、replay=1、结果与图片都进重放」。
+
 #### W-9.3 验收
 
 - `test/acp.test.mjs` 新增 ≥3 条：`type: 'custom'` 工具进 catalog；tool 消息图片出现在回传 content 与 prompt blocks；中段 system 保留在 replay 文本（`<system_update>`）、开头连续提取行为与现状一致。
@@ -260,7 +263,18 @@ ShenGE `79db948` 的 `replayBudgetOf(maxContextLength, explicit)`：显式配置
 4. **社区 0.1.14（迟到的第二个调用）**：程序在前一工具运行中又起调用时，社区让 turn 对客户端未见过的调用继续等待结果。对照本仓 parked/`#deliverToolResults` 语义，确认不适用或补防御。
 5. **vibe 3.2.2/3.2.3**：`vibe/acp` 大改（agent.py +314、exceptions.py +114、auth.py +146、session.py +82）；changelog 明示「mid-turn HTTP 401 改为显示 sign-in 过期/被拒信息而非 Invalid API key」——可能影响 401 文案判据（W-2 相关 mapError 口径）；另有 `_retired_medium_3_5.py`（Medium 3.5 退役面）需核对本仓静态模型表与 README。复核后按需微调；W-5 真机项注明当时安装的 CLI 版本；安装器红线不变（仍钉 3.2.0）。
 
-**复核勘误（审方 2026-12-13）**：`_retired_medium_3_5` 实为 `vibe/core/config/vibe_schema.py` 中的标识符，不是独立文件；上文措辞按「vibe_schema 中的 `_retired_medium_3_5` 退役面」理解。
+**复核结论（2026-12-13，施工首轮，逐项实测）**：
+
+1. **0.1.13**：确认（见上），并入 W-6，随 W-6 提交落地。
+2. **0.1.11**：**未被覆盖，需在 W-9 补**——本仓 parked 快路径（`runtime.mjs:276-281`）只比对 fingerprint（system+model），不比对工具列表；带结果 + 变更工具列表的续接会把结果交给**旧工具集**的温会话续跑。修法（已并入 W-9.2）：快路径加 `toolsChanged` 守卫——变更时跳过交付、`#reset` 后走全新 `#open`（新工具集）+ 全量重放（结果以 `<tool_result>` 进 replay，图片经 W-9 的 `promptImages` 随行），与社区 0.1.11 的「取消等待 turn + 新会话 + 重放」语义一致。
+3. **0.1.12**：**不跟进**。本仓模型面是目录驱动（session initialize 的 configOptions + 目录缓存文件）+ 静态回落，刻意不做「列出时主动拉取」；W-4 的等待收口已覆盖会话路径。
+4. **0.1.14**：**不适用**。本仓 parked 模型把同一 turn 的所有调用都交给了客户端（`finish_reason: tool_calls` 携带全部 pendingCalls），且 `#deliverToolResults` 要求**全部** pending id 齐才续跑——不存在「客户端没见过的调用」，社区修的是其缓冲 writer 特有的形态。
+5. **vibe 3.2.2/3.2.3**：三个新码需要动作、三个明确不动：
+   - `-31012 MODEL_REQUIRES_UPGRADE`（`data.reason = model_requires_upgrade`，可选 `data.model`；上游注释明示「不用 -31001，免得被当成 usage limit」）：本仓 `mapError` 未识别 → 落 `PROVIDER_ERROR/500`。**修**：`mapError` 映射 `-31012` → `MODEL_REQUIRES_UPGRADE/403`（带 data）；`classifyAcpError` 对该码直接返回 `'model_denied'`（上游已自行消歧，无需 -31001 那套计费快照门），复用 v0.2.8 的 403 应答与按模型 30 分钟标记。独立提交，插在 W-2 之后。
+   - `-31013 SESSION_ENDED`（"This session has ended."）：本仓 `#isSessionNotFound` 只认 `-32602 + data.session_id`。**修（并入 W-2）**：`-31013` 一并视为「会话已消失」，load 与 retune 两条路径都走同请求自愈。
+   - `-31010 TURN_ALREADY_RUNNING` / `-31011 SESSION_OPEN_ELSEWHERE` / `-31014 VIBE_HOME_ACCESS_DENIED`：**不动**。前两者需要「同一 Vibe home 被另一窗口占用」，本仓每会话独立临时 home，机制上不可达；`-31014` 文案不含 hint 词，按 `'other'` 原样 500 透传（信息已足够排障），不回落不冷却。
+   - mid-turn 401 文案变化是 **Rust CLI 的显示层**（changelog 原文只涉 `Invalid API key` 的展示）；ACP wire 上 3.2.3 的 `UnauthenticatedError`（-32000）与消息形态未变，`AUTH_HINTS` 判据不受影响。**不动**。
+   - `_retired_medium_3_5.py`：**真实文件**（`vibe/core/config/_retired_medium_3_5.py`，`vibe_schema.py` 从它 import `medium_3_5_notice`；此前审方勘误有误，已核实）。其内容证实 Mistral 对 Free/Pro 的 Vibe key 拒绝 medium 系列（含 `mistral-medium-latest`）——正是 v0.2.8 model_denied 处理的现实来源，3.2.3 的 `-31012` 把它正式化，上面的映射即收口。本仓目录驱动的模型面与别名（`mistral-medium-3.5` → `mistral-medium-latest`，`core.mjs:309-310`）无需改动。**不动**。
 
 ## 3. 红线
 
@@ -279,20 +293,21 @@ ShenGE `79db948` 的 `replayBudgetOf(maxContextLength, explicit)`：显式配置
 2. `fix(test): derattle the orphan reclamation timing cases`（W-1）
 3. `fix(acp): fall back to a fresh session when the resumed one vanished mid-retune`（W-2）
 4. `fix(acp): stop treating an empty thinking level list as offered`（W-3）
-5. `fix(acp): wait for the model catalog on the swap and resume paths`（W-4，依赖 W-3 的 definitive 判定）
-6. `fix(direct): normalize replayed message shapes Mistral rejects`（W-8）
-7. `fix(acp): accept custom tools, tool images and mid-history system messages`（W-9）
-8. `feat(acp): forward tool_choice as an instruction block`（W-10）
-9. `feat: advertise curated effort variants in their native order without a key`（W-6，含 0.1.13 顺序修）
-10. `docs: refresh stale checklists and engine error wording`（W-7）
-11. （用户授权后）`docs: record the real-machine verification round`（W-5）
-12. `chore: release 0.2.9`
+5. `fix(acp): map vibe 3.2.3's model-upgrade denial to the model-denied answer`（W-13 结论：`-31012` → 403/`model_denied`）
+6. `fix(acp): wait for the model catalog on the swap and resume paths`（W-4，依赖 W-3 的 definitive 判定）
+7. `fix(direct): normalize replayed message shapes Mistral rejects`（W-8）
+8. `fix(acp): accept custom tools, tool images and mid-history system messages`（W-9，含 parked+工具变更守卫）
+9. `feat(acp): forward tool_choice as an instruction block`（W-10）
+10. `feat: advertise curated effort variants in their native order without a key`（W-6，含 0.1.13 顺序修）
+11. `docs: refresh stale checklists and engine error wording`（W-7）
+12. （用户授权后）`docs: record the real-machine verification round`（W-5）
+13. `chore: release 0.2.9`
 
 每提交独立全绿。CI 9/9 **首跑**全绿是对 W-1 的最终检验（不再靠 rerun 转绿）；tag 仍只打在用户要求之后。
 
 ## 5. 测试与验收矩阵
 
-- 基线 285（v0.2.8 含发版前三条回归）；目标约 305（300–307）：W-1 重写既有计时用例（条数不减）、W-2 +2、W-3 +2、W-4 +3、W-6 +1–2（含 0.1.13 顺序断言）、W-8 +5–7、W-9 +3、W-10 +3；W-13 为复核项，其产出并入对应 W 的计数。
+- 基线 285（v0.2.8 含发版前三条回归）；目标约 309（304–313）：W-1 重写既有计时用例（条数不减）、W-2 +3（含 `-31013` 参数化）、W-3 +2、W-4 +3、`-31012` 映射 +2、W-6 +1–2（含 0.1.13 顺序断言）、W-8 +5–7、W-9 +4（含 parked+工具变更回归）、W-10 +3；W-13 复核产出已并入对应 W 的计数。
 - 兼容门：除 W-1 自身的计时重写外，285 条逐条语义不变；`npm pack --dry-run` 仍 22 文件；`session-map.json` 仍不入包。
 - W-8 的白名单对既有用例只用合法字段，逐条核对后同样不变；W-9 既有 `splitSystem` 用例均为开头连续形态，不受影响。
 - W-1 额外验收：orphan 文件本机连续 20 轮全绿 + 整版 CI 首跑 9/9。
