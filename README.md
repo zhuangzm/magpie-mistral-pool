@@ -75,7 +75,7 @@ uv tool install --python 3.14 mistral-vibe
 vibe-acp --version
 ```
 
-`vibe-acp` 3.1.5 与 3.2.0 都受支持。3.2.0 把 `PromptResponse.usage` 改成单回合增量，插件按流式累计 `_meta` 记账并兼容两种口径，升级 CLI 后不需要改配置。
+`vibe-acp` 需要 **3.2.0 或更新**。低于下限的隐式副本（`PATH` 上或 `uv tool` 默认位置）会被跳过并打一条 warn，插件随后找下一个候选；`options.vibeAcpPath` / `VIBE_ACP_CMD` 指定的副本不会被替换，只 warn 一次，旧副本的模型目录可能过期、模型会报 `Unknown model`。3.2.0 把 `PromptResponse.usage` 改成单回合增量，插件按流式累计 `_meta` 记账并兼容两种口径，升级 CLI 后不需要改配置。
 
 不手动装也行：在 Magpie 里给这个 provider 点「安装」时，插件会先下载**钉死版本（v3.2.0）且逐个平台校验 SHA-256** 的官方 `vibe-acp` 构建，解包到插件自己的数据目录（`~/.magpie-mistral-pool/vibe-acp/...`，不写进系统 PATH），校验失败绝不落盘、绝不执行；下载失败才回退到 `uv tool install`。你自己用 `uv tool install` 装过、或用 `options.vibeAcpPath` 指定的副本**永远优先**，插件自装的那份只作最后兜底。
 
@@ -193,6 +193,8 @@ vibe-acp --version
 优先用账号实时的 `GET /model-catalog?surface=vibe-code`，失败回落 `GET /models`，再回落内置的 Vibe surface 列表。Vibe（或身份未知）的 key 看不到 `codestral`、`ministral`、`pixtral`（它们走 API surface）；API key 只有在 `options.includeApiSurface: true` 时才看得到。
 
 从 v0.2.6 起，两个实时端点都失败时还会读一份 **Vibe CLI 自己缓存的模型目录**（`<VIBE_HOME>/model_catalog_cache.json`：按账号 map、30 天 TTL、按 id 去重）作为**最后兜底**。它只顶替静态表、绝不覆盖实时结果，命中时同样标 `fellBack`；缓存不存在、半写入或损坏都静默回退到静态表，不影响启动。
+
+从 v0.2.10 起，`auto` / `acp` 引擎的列表还会按**运行中的 CLI 实际提供的模型**收窄：插件把这份列表的 id 签名交给子进程，子进程报告自己的目录时冻结当时的签名，并按 key 落盘到 `<sessionsDir>/<keyId16>/offered-models.json`。只有三条同时成立才收窄——引擎条件选中了这份列表、落盘签名等于刚才算出的签名、列表本身不是回落列表——否则原样返回。收窄后不再列出该账号跑不了的模型（`mistral-vibe-cli-fast` 恒留，`mistral-vibe-cli-latest` / `-with-tools` 随 Medium 进出）；持久化的旧快照不会影响直连引擎。不带 `model` 的请求优先用 offered 里的当前模型，其次 offered 里的第一个，最后才回落到内置默认。
 
 ## 传输
 

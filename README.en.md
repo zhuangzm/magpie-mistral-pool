@@ -77,7 +77,7 @@ uv tool install --python 3.14 mistral-vibe
 vibe-acp --version
 ```
 
-Both `vibe-acp` 3.1.5 and 3.2.0 are supported. 3.2.0 turns `PromptResponse.usage` into a per-turn delta; the bridge keeps its books on the cumulative streamed `_meta` and accepts either shape, so upgrading the CLI needs no config change.
+`vibe-acp` **3.2.0 or newer** is required. An implicit copy below that floor (on `PATH` or in the `uv tool` default location) is skipped with one `warn` and the plugin moves on to the next candidate; a copy set via `options.vibeAcpPath` / `VIBE_ACP_CMD` is never swapped out — it only warns once, and its older catalog may make models answer `Unknown model`. 3.2.0 turns `PromptResponse.usage` into a per-turn delta; the bridge keeps its books on the cumulative streamed `_meta` and accepts either shape, so upgrading the CLI needs no config change.
 
 You do not have to install it by hand: when you click "Install" for this provider in Magpie, the plugin first downloads the **pinned (v3.2.0) official `vibe-acp` build, verifying its SHA-256 per platform**, and unpacks it into the plugin's own data dir (`~/.magpie-mistral-pool/vibe-acp/...`, never on your PATH). A checksum failure never unpacks or runs anything; only if the download fails does it fall back to `uv tool install`. A copy you installed yourself with `uv tool install`, or one set via `options.vibeAcpPath`, **always wins** — the self-installed copy is only the last resort.
 
@@ -195,6 +195,8 @@ Sign-in URLs are validated before use: the browser's `sign_in_url` must be the *
 The account's live `GET /model-catalog?surface=vibe-code` wins; `GET /models` is the fallback, then the built-in Vibe-surface list. A Vibe (or unknown) key never sees `codestral`, `ministral` or `pixtral` (they route on the API surface); an API key sees them only with `options.includeApiSurface: true`.
 
 Since v0.2.6, when both live endpoints fail the plugin also reads the **Vibe CLI's own cached model catalog** (`<VIBE_HOME>/model_catalog_cache.json`: a per-account map, 30-day TTL, de-duplicated by id) as a **last resort**. It only replaces the static list, never overrides a live result, and is marked `fellBack` when used; a missing, half-written or corrupt cache silently falls back to the static list without breaking startup.
+
+Since v0.2.10 the `auto` / `acp` list is also narrowed to **the models the running CLI actually offers**: the plugin hands the child a signature of exactly this list, the child freezes that value when it reports its own catalog, and the snapshot lands per key at `<sessionsDir>/<keyId16>/offered-models.json`. Narrowing needs all three at once — the engine conditions picked this list, the stored signature equals the one just computed, and the list is not itself a fallback list — otherwise the list is returned untouched. A narrowed list never offers a model the account cannot run (`mistral-vibe-cli-fast` is always kept; `mistral-vibe-cli-latest` / `-with-tools` follow Medium); a persisted snapshot never affects the direct engine. A request without `model` prefers the offered current model, then the first offered one, and only then the built-in default.
 
 ## Transport
 
