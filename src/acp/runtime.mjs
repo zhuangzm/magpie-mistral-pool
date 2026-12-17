@@ -40,6 +40,7 @@ import {
   parseChatBody,
   positiveBudget,
   promptImages,
+  replayBudgetOf,
   sse,
   splitSystem,
   textOf,
@@ -150,13 +151,17 @@ export class AcpBridge {
     this.offeredSnapshotMtime = -1
     this.offeredWrites = Promise.resolve()
     this.warnedOldAcp = false
-    this.maxReplayBytes = positiveBudget(options.maxReplayBytes, DEFAULT_MAX_REPLAY_BYTES)
+    // The replay cap follows the model window now, so the configured value is
+    // kept raw and resolved per conversation in #open. This field remains the
+    // window-independent default for call sites that have no conversation yet.
+    this.configuredMaxReplayBytes = options.maxReplayBytes
+    this.maxReplayBytes = replayBudgetOf(undefined, options.maxReplayBytes)
     this.maxImages = positiveBudget(options.maxImages, DEFAULT_MAX_IMAGES)
     this.maxImageBytes = positiveBudget(options.maxImageBytes, DEFAULT_MAX_IMAGE_BYTES)
-    this.maxTotalBytes = positiveBudget(
-      options.maxTotalBytes,
-      this.maxReplayBytes + this.maxImageBytes + 64 * 1024,
-    )
+    this.configuredMaxTotalBytes = positiveBudget(options.maxTotalBytes, 0)
+    this.maxTotalBytes = this.configuredMaxTotalBytes > 0
+      ? this.configuredMaxTotalBytes
+      : this.maxReplayBytes + this.maxImageBytes + 64 * 1024
     this.bridge = new McpBridge({
       listTools: (tenantKey) => this.#listTools(tenantKey),
       callTool: (request) => this.#callTool(request),
@@ -380,8 +385,8 @@ export class AcpBridge {
       let blocks
       if (plan.rebuild || plan.softRebuild) {
         const replayText = plan.softRebuild
-          ? `${SOFT_REPLAY_NOTE}\n\n${buildReplayText({ system: split.system, tools: request.tools, serverName: conv.serverName, history: plan.history, input: plan.input, toolChoice: request.toolChoice, maxBytes: this.maxReplayBytes })}`
-          : buildReplayText({ system: split.system, tools: request.tools, serverName: conv.serverName, history: plan.history, input: plan.input, toolChoice: request.toolChoice, maxBytes: this.maxReplayBytes })
+          ? `${SOFT_REPLAY_NOTE}\n\n${buildReplayText({ system: split.system, tools: request.tools, serverName: conv.serverName, history: plan.history, input: plan.input, toolChoice: request.toolChoice, maxBytes: conv.maxReplayBytes ?? this.maxReplayBytes })}`
+          : buildReplayText({ system: split.system, tools: request.tools, serverName: conv.serverName, history: plan.history, input: plan.input, toolChoice: request.toolChoice, maxBytes: conv.maxReplayBytes ?? this.maxReplayBytes })
         const replayImages = spec.supportsImages ? promptImages(plan.input) : []
         // Refuse an over-budget image set before it reaches the child: the
         // gateway can strip history images and retry, but it cannot recover
@@ -390,16 +395,16 @@ export class AcpBridge {
           maxImages: this.maxImages,
           maxImageBytes: this.maxImageBytes,
           textBytes: Buffer.byteLength(replayText, 'utf8'),
-          maxTotalBytes: this.maxTotalBytes,
+          maxTotalBytes: conv.maxTotalBytes ?? this.maxTotalBytes,
         })
         blocks = [{ type: 'text', text: replayText }, ...replayImages]
       } else {
         blocks = toPromptBlocks(plan.input, {
           supportsImages: spec.supportsImages,
-          maxBytes: this.maxReplayBytes,
+          maxBytes: conv.maxReplayBytes ?? this.maxReplayBytes,
           maxImages: this.maxImages,
           maxImageBytes: this.maxImageBytes,
-          maxTotalBytes: this.maxTotalBytes,
+          maxTotalBytes: conv.maxTotalBytes ?? this.maxTotalBytes,
           toolChoice: request.toolChoice,
           tools: request.tools,
           serverName: conv.serverName,
@@ -586,7 +591,7 @@ export class AcpBridge {
       conv.tenantKey = tenantKey
       conv.tools = tools
 
-      prepareVibeHome({
+      const { spec } = prepareVibeHome({
         vibeHome,
         model,
         effort,
@@ -596,6 +601,13 @@ export class AcpBridge {
         baseUrl: this.options.baseUrl,
         sourceHome: this.options.sourceVibeHome,
       })
+      // W-2: the replay cap follows this conversation's window. prepareVibeHome
+      // already resolved the spec for the TOML, so reuse it instead of parsing
+      // the model id a second time.
+      conv.maxReplayBytes = replayBudgetOf(spec.maxContextLength, this.configuredMaxReplayBytes)
+      conv.maxTotalBytes = this.configuredMaxTotalBytes > 0
+        ? this.configuredMaxTotalBytes
+        : conv.maxReplayBytes + this.maxImageBytes + 64 * 1024
 
       const env = buildChildEnv({
         vibeHome,
@@ -1661,6 +1673,10 @@ export class AcpBridge {
     conv.prevDigests = undefined
     conv.reportedUsage = { inputTokens: 0, outputTokens: 0, cachedReadTokens: 0, steps: -1 }
     conv.tools = []
+    // W-2: the budget is derived per child, so a reset drops it and the next
+    // #open re-derives it from the spec it actually launches.
+    conv.maxReplayBytes = undefined
+    conv.maxTotalBytes = undefined
     if (conv.runnerDir) {
       removeRunnerDir(conv.runnerDir)
       conv.runnerDir = undefined

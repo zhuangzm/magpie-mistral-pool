@@ -31,6 +31,29 @@ export function positiveBudget(value, fallback) {
   return number
 }
 
+// A cold replay is capped in bytes, and the cap has to track the window: a
+// 4 MiB transcript is well inside a 1M-token model but would refuse the long
+// sessions a wider window invites. The linear rule keeps today's two known
+// sizes byte-for-byte (262K and 1M both land on the 4 MiB floor) and only
+// pays out when a window is larger. An explicit maxReplayBytes still wins,
+// but 12 MiB is the ceiling: past that a replay stops being a replay.
+export const MAX_REPLAY_BYTES_CEILING = 12 * 1024 * 1024
+const SCALED_REPLAY_CEILING = 8 * 1024 * 1024
+
+/**
+ * The replay budget for one model window. Explicit configuration wins (and is
+ * capped); otherwise bytes scale with the context at 4x tokens, floored at the
+ * historical 4 MiB and ceilinged at 8 MiB so a wider window cannot push the
+ * child past its own compaction point.
+ */
+export function replayBudgetOf(maxContextLength, explicit) {
+  const configured = positiveBudget(explicit, 0)
+  if (configured > 0) return Math.min(MAX_REPLAY_BYTES_CEILING, configured)
+  const context = Number(maxContextLength)
+  if (!Number.isFinite(context) || context <= 0) return DEFAULT_MAX_REPLAY_BYTES
+  return Math.min(SCALED_REPLAY_CEILING, Math.max(DEFAULT_MAX_REPLAY_BYTES, context * 4))
+}
+
 export function decodeBody(body) {
   if (body === undefined || body === null) return ''
   if (typeof body === 'string') return body

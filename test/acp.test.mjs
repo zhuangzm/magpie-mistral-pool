@@ -10,7 +10,7 @@ import { buildChildEnv, cmdShimArgv, prepareVibeHome, pruneSessionsDir, resolveM
 import { findExecutableInPath, isVibeAcpAvailable } from '../src/acp/config.mjs'
 import { ownVibeAcpPath } from '../src/acp/install.mjs'
 import { JsonRpcPeer } from '../src/acp/jsonrpc.mjs'
-import { DEFAULT_MAX_REPLAY_BYTES, buildReplayText, normalizeToolChoice, positiveBudget, promptImages, splitSystem, toPromptBlocks } from '../src/acp/openai.mjs'
+import { DEFAULT_MAX_REPLAY_BYTES, MAX_REPLAY_BYTES_CEILING, buildReplayText, normalizeToolChoice, positiveBudget, promptImages, replayBudgetOf, splitSystem, toPromptBlocks } from '../src/acp/openai.mjs'
 import { mapError } from '../src/acp/turn.mjs'
 
 const here = fileURLToPath(new URL('.', import.meta.url))
@@ -1903,6 +1903,108 @@ test('the replay budget defaults to 4 MiB and honours options.maxReplayBytes', (
     () => buildReplayText({ ...base, input: [big], maxBytes: 1024 * 1024 }),
     (error) => error?.code === 'REPLAY_OVERFLOW' && error?.status === 413,
   )
+})
+
+test('replayBudgetOf floors the budget at 4 MiB for missing or tiny windows', () => {
+  for (const context of [undefined, null, 0, -1, Number.NaN, 'nope', 262_144]) {
+    assert.equal(replayBudgetOf(context), DEFAULT_MAX_REPLAY_BYTES, String(context))
+  }
+})
+
+test('replayBudgetOf keeps the 1M-token window byte-for-byte at 4 MiB', () => {
+  assert.equal(replayBudgetOf(1_048_576), DEFAULT_MAX_REPLAY_BYTES)
+  // The static 1M models resolve to that window, so their budget cannot move.
+  for (const id of ['mistral-large-4-0', 'mistral-large-latest', 'zai-glm-5-3']) {
+    assert.equal(replayBudgetOf(resolveModelSpec(id).maxContextLength), DEFAULT_MAX_REPLAY_BYTES, id)
+  }
+  // Integration: a transcript just over the derived budget still 413s, the
+  // same refusal the fixed 4 MiB produced before W-2.
+  // The combined check allows 64 KiB of framing on top, so the payload has to
+  // clear that slack before the overflow is real.
+  const overBudget = { role: 'user', content: 'x'.repeat(DEFAULT_MAX_REPLAY_BYTES + 128 * 1024) }
+  assert.throws(
+    () => buildReplayText({ system: '', tools: [], serverName: 'magpie_test', history: [], input: [overBudget] }),
+    (error) => error?.code === 'REPLAY_OVERFLOW' && error?.status === 413,
+  )
+})
+
+test('replayBudgetOf scales a wider window at 4x tokens with an 8 MiB ceiling', () => {
+  assert.equal(replayBudgetOf(1_310_720), 5 * 1024 * 1024)
+  assert.equal(replayBudgetOf(2_097_152), 8 * 1024 * 1024)
+  assert.equal(replayBudgetOf(4_194_304), 8 * 1024 * 1024)
+})
+
+test('replayBudgetOf lets an explicit budget win and caps it at 12 MiB', () => {
+  assert.equal(replayBudgetOf(1_048_576, 1024 * 1024), 1024 * 1024)
+  assert.equal(replayBudgetOf(262_144, 8 * 1024 * 1024), 8 * 1024 * 1024)
+  assert.equal(MAX_REPLAY_BYTES_CEILING, 12 * 1024 * 1024)
+  assert.equal(replayBudgetOf(262_144, 16 * 1024 * 1024), MAX_REPLAY_BYTES_CEILING)
+  // positiveBudget treats Infinity as "no limit" for images and totals; the
+  // replay ceiling still applies, because a replay past 12 MiB is not a replay.
+  assert.equal(replayBudgetOf(262_144, Infinity), MAX_REPLAY_BYTES_CEILING)
+})
+
+test('a bridge without an explicit budget keeps the 4 MiB default', async () => {
+  const acp = bridge()
+  try {
+    assert.equal(acp.maxReplayBytes, DEFAULT_MAX_REPLAY_BYTES)
+    assert.equal(acp.maxTotalBytes, DEFAULT_MAX_REPLAY_BYTES + 8 * 1024 * 1024 + 64 * 1024)
+  } finally {
+    await acp.dispose()
+  }
+})
+
+test('an explicit maxReplayBytes still wins over the model window', async () => {
+  const exact = bridge({ maxReplayBytes: 1024 * 1024 })
+  const capped = bridge({ maxReplayBytes: 16 * 1024 * 1024 })
+  try {
+    assert.equal(exact.maxReplayBytes, 1024 * 1024)
+    assert.equal(capped.maxReplayBytes, MAX_REPLAY_BYTES_CEILING)
+  } finally {
+    await exact.dispose()
+    await capped.dispose()
+  }
+})
+
+test('the per-conversation budget follows the launched model window', async () => {
+  const acp = bridge()
+  try {
+    for (const [session, model] of [['budget-1m', 'mistral-large-4-0'], ['budget-262k', 'mistral-medium-latest']]) {
+      const res = await acp.fetch('https://api.mistral.ai/v1/chat/completions', request({
+        session,
+        payload: payload({ model, messages: [{ role: 'user', content: 'hi' }] }),
+      }))
+      assert.equal(res.status, 200)
+      await res.text()
+    }
+    const conversations = [...acp.conversations.values()]
+    assert.equal(conversations.length, 2)
+    // Both known sizes stay on the 4 MiB floor, byte-for-byte unchanged.
+    for (const conv of conversations) {
+      assert.equal(conv.maxReplayBytes, DEFAULT_MAX_REPLAY_BYTES)
+      assert.equal(conv.maxTotalBytes, DEFAULT_MAX_REPLAY_BYTES + 8 * 1024 * 1024 + 64 * 1024)
+    }
+  } finally {
+    await acp.dispose()
+  }
+})
+
+test('the image budget does not scale with the model window', async () => {
+  const acp = bridge({ maxImageBytes: 1024 * 1024 })
+  try {
+    const res = await acp.fetch('https://api.mistral.ai/v1/chat/completions', request({
+      session: 'budget-img',
+      payload: payload({ model: 'mistral-large-4-0' }),
+    }))
+    assert.equal(res.status, 200)
+    await res.text()
+    const conv = [...acp.conversations.values()][0]
+    assert.equal(acp.maxImageBytes, 1024 * 1024)
+    assert.equal(conv.maxReplayBytes, DEFAULT_MAX_REPLAY_BYTES)
+    assert.equal(conv.maxTotalBytes, DEFAULT_MAX_REPLAY_BYTES + 1024 * 1024 + 64 * 1024)
+  } finally {
+    await acp.dispose()
+  }
 })
 
 test('a mid-stream ACP failure logs one structured attribution warn', async () => {
