@@ -206,7 +206,12 @@ W-6/W-7 是修复性质（真实用户故障：模型全部不可用 / 列出跑
 ### W-8 观察记录（不施工）
 
 - MV2 `06ea12c`：版本/UA 常量 + `session_id` 必须是 CLI 的 UUID（其 `core.mjs:209-236` 形状注释）+ CI。本仓 sessionId 全部来自子进程 → 无动作。
-- 社区 0.1.16 保活策略（主对话 1 小时、一次性 10 分钟、>8 对话先出一次性）→ 与 `parkedTtlMs` 双轨，不采纳（W-5 第 6 条）。
+- 社区 0.1.16 保活策略（主对话 1 小时、一次性 10 分钟、>8 对话先出一次性）→ 本仓是 `parkedTtlMs`（30 分钟）+ `maxSessions`（8）+ `#evictIdle` 纯 LRU，本版不采纳（W-5 第 6 条）。
+- 社区 0.1.10 README 的会话回退：插件对 vibe-acp **自称 Mistral 的 VS Code 扩展**以拿到消息 id，再把同一会话「回退到开头、整段重发」命中提示缓存。这与红线 2（不伪造 `clientInfo` / 指纹）直接冲突，**明确不采纳**；本仓的等价能力是 digest 前缀 + `softRebuild`（`trailingSplit`，`runtime.mjs:531-549`）——历史被改写时重建尾部而不是回退，代价是少命中一段缓存。
+- 社区 0.1.16 的请求路径自装（本机无 3.2.0+ 时自动把 3.2.0 装进插件目录）与 §0 第 7 条方案 B 相反，**明确不采纳**：无副本仍是 `CLI_NOT_FOUND` + manual 引导；将来的 `autoInstallCli`（默认 false）只作 0.2.11 候选。
+- 社区会话 key =（会话、子 Agent、系统提示）三元组；本仓 `#conversationKey` 只有 `x-session-id`/`x-affinity` + 车道（`runtime.mjs:432-438`）。同一会话内切换子 Agent（system 不同）会因 fingerprint 变化反复 `session/new`，属冷启动浪费。**候选 0.2.11**（与池/会话分桶一起评估），本版不动。
+- 社区 >8 对话先让出一次性请求（优先级驱逐）；本仓 `#evictIdle` 按 `lastUsed` 纯 LRU。**候选 0.2.11**（池化后引入交互/一次性双优先级），本版不动。
+- 社区 `plugins` 已到 0.1.17（`c093b02e`）：`d18eb18a` 只改 `packages/mistral-vibe/anthropic.mjs` 的 `toolsDoc` 文案 + 单测 + 版本号，与本版无关。
 - `vibe` 3.2.4 的 `vibe/acp` 仅 `entrypoint.py` +7/−1（`--internal-output-discard`），协议面不变；安装器仍钉 3.2.0。
 
 ## 3. 红线

@@ -38,6 +38,10 @@ import {
   isApiSurfaceModel,
   loadModels,
   markFallback,
+  isFallbackModels,
+  modelCatalogSignature,
+  narrowModelsToOffered,
+  readOfferedModels,
   sanitizeHeaders,
   shapeModels,
 } from './src/core.mjs'
@@ -54,6 +58,7 @@ import { createTransport } from './src/transport.mjs'
 import {
   clearVibeVersionCache,
   isVibeAcpAvailable,
+  offeredModelsPath,
   pickVibeAcp,
   sourceVibeHome,
   staticThinkingLevels,
@@ -266,6 +271,9 @@ export async function server(input = {}, options = {}) {
   const poolStates = new Map()
   const modelDeniedUntil = new Map()
   const quotaProbes = new Map()
+  // key -> fingerprint of the list /models last produced, handed to the child
+  // so a snapshot it harvests can be trusted against that exact list.
+  const catalogSigs = new Map()
   let acpUnavailableUntil = 0
   let acpBinaryProbe = null
   // engine auto: report the route decision at the call site instead of
@@ -355,7 +363,7 @@ export async function server(input = {}, options = {}) {
     bridgeTtlMs,
     // The child inherits the proxy this plugin already resolved, never a
     // second guess at the environment or the system settings.
-    resolveBridgeOptions: () => ({
+    resolveBridgeOptions: (key) => ({
       options: {
         ...options,
         // Hand the child the answer this plugin already computed: a second
@@ -368,6 +376,11 @@ export async function server(input = {}, options = {}) {
         // cache fallback never disagree about where Vibe keeps its files.
         sourceVibeHome: sourceHome,
         isDebug: () => readBoolOption('acp_debug', options.debug),
+        // The fingerprint of the list /models last handed the host. A child
+        // freezes it when it reports its catalog, so a list built from one
+        // catalog can never be narrowed by a snapshot from another. Kept here,
+        // not on the bridge: it must survive the bridge being recycled.
+        catalogSignature: () => catalogSigs.get(key) ?? '',
       },
       log,
     }),
@@ -398,8 +411,8 @@ export async function server(input = {}, options = {}) {
   const contextShaping = () => readBoolOption('context_shaping', options.contextShaping ?? true)
 
   // The effort variants each model really offers. A live bridge's harvested
-  // configOptions win; without one the curated table is the honest answer,
-  // and a model the table does not know simply advertises no variants.
+  // configOptions win; without one, the levels the last child reported for that
+  // model are still its own answer; only then does the curated table stand in.
   const variantsOf = (levels) => {
     if (!Array.isArray(levels) || levels.length === 0) return undefined
     // Map the levels in their native order, turning 'off' into the host's
@@ -407,13 +420,36 @@ export async function server(input = {}, options = {}) {
     const variants = Object.fromEntries(levels.map((level) => [level === 'off' ? 'none' : level, {}]))
     return Object.keys(variants).length > 0 ? variants : undefined
   }
-  const withVariants = (models, key) => {
-    const offered = peekBridge(key)?.offeredThinking
+  const withVariants = (models, key, offered) => {
+    const live = peekBridge(key)?.offeredThinking
     for (const [id, model] of Object.entries(models ?? {})) {
-      const variants = variantsOf(offered?.get(id) ?? staticThinkingLevels(id))
+      const harvested = offered?.models?.[id]?.thinking
+      const levels = live?.get(id)
+        ?? (Array.isArray(harvested) && harvested.length > 0 ? harvested : undefined)
+        ?? staticThinkingLevels(id)
+      const variants = variantsOf(levels)
       if (variants) model.variants = variants
     }
     return models
+  }
+
+  // What this key's child last said it can run. Read straight off disk so a
+  // recycled bridge (or none at all) still answers: the file is per key and
+  // outlives every child.
+  const offeredFor = (key) => readOfferedModels(
+    offeredModelsPath(key, String(options.sessionsDir || '').trim() || undefined),
+  )
+  // Narrowing has to be certain the snapshot belongs to this list, so three
+  // things must hold: the list is the ACP surface the engine conditions picked
+  // (a direct or API-key list has no child behind it), the snapshot's signature
+  // equals the one just computed for this list (an empty one proves nothing),
+  // and the list itself is live — two fallback lists hash to the same ids, and
+  // reordering an offline list against itself would be a lie dressed as truth.
+  const narrowIfOffered = (models, { keyType, sig, offered }) => {
+    const gated = contextShaping() && engine !== 'direct' && !(engine === 'auto' && keyType === 'api')
+    if (!gated || !sig || isFallbackModels(models)) return models
+    if (!offered || offered.catalogSig !== sig) return models
+    return narrowModelsToOffered(models, offered.models)
   }
 
   const authOptions = [
@@ -729,7 +765,13 @@ export async function server(input = {}, options = {}) {
           signal,
           options: modelOptions({ keyType: info.keyType }),
         })
-        return withVariants(models, key)
+        // Hand the child the fingerprint of exactly this list; it freezes that
+        // value when it reports its own catalog, so the snapshot it writes can
+        // only ever narrow the list it was harvested from.
+        const sig = modelCatalogSignature(models)
+        setBounded(catalogSigs, key, sig)
+        const offered = offeredFor(key)
+        return withVariants(narrowIfOffered(models, { keyType: info.keyType, sig, offered }), key, offered)
       },
     },
 

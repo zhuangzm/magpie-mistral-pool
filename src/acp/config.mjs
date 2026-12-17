@@ -16,7 +16,7 @@ import {
 } from 'node:fs'
 import { lstat, readdir, rm } from 'node:fs/promises'
 import { homedir } from 'node:os'
-import { delimiter, join } from 'node:path'
+import { delimiter, dirname, join } from 'node:path'
 import { resolveStaticModel, vibeWindowOf } from '../core.mjs'
 import { LOOPBACK_NO_PROXY, PROXY_VARS, parseNoProxy, resolveProxy } from '../proxy.mjs'
 import { ownVibeAcpPath } from './install.mjs'
@@ -113,6 +113,15 @@ export function sourceVibeHome() {
 export function stableSessionsDir(apiKey, baseDir) {
   const keyId = createHash('sha256').update(String(apiKey ?? '')).digest('hex').slice(0, 16)
   return join(baseDir || join(homedir(), '.magpie-mistral-pool'), keyId, 'sessions')
+}
+
+/**
+ * Where a key's last harvested model list lives: beside session-map.json, so
+ * one account never overwrites another's list. Kept out of the runner temp dir
+ * on purpose — that one is deleted on every reset.
+ */
+export function offeredModelsPath(apiKey, baseDir) {
+  return join(dirname(stableSessionsDir(apiKey, baseDir)), 'offered-models.json')
 }
 
 const tomlString = (value) => JSON.stringify(String(value ?? ''))

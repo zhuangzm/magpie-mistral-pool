@@ -6,7 +6,7 @@
 import { spawn } from 'node:child_process'
 import { createHash, randomBytes } from 'node:crypto'
 import { mkdirSync, mkdtempSync } from 'node:fs'
-import { readFile, rename, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, rename, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { JsonRpcPeer } from './jsonrpc.mjs'
@@ -15,6 +15,7 @@ import {
   buildChildEnv,
   cmdShimArgv,
   killTree,
+  offeredModelsPath,
   pickVibeAcp,
   prepareVibeHome,
   pruneSessionsDir,
@@ -46,6 +47,7 @@ import {
   trailingSplit,
   usageOf,
 } from './openai.mjs'
+import { readOfferedModels } from '../core.mjs'
 import { registerLive, removeRunnerDir, scheduleOrphanRunnerCleanup, unregisterLive } from './cleanup.mjs'
 import {
   AWAIT_TOOL,
@@ -140,6 +142,14 @@ export class AcpBridge {
     // the next session read this instead of the curated table once a child
     // has told us the truth.
     this.offeredThinking = new Map()
+    // The catalog the last child advertised, on disk: it outlives the bridge,
+    // so /models and the default model still know it after a recycle. Written
+    // when a session reports its options, read back per request.
+    this.offeredPath = offeredModelsPath(apiKey, String(options.sessionsDir || '').trim() || undefined)
+    this.offeredSnapshot = null
+    this.offeredSnapshotMtime = -1
+    this.offeredWrites = Promise.resolve()
+    this.warnedOldAcp = false
     this.maxReplayBytes = positiveBudget(options.maxReplayBytes, DEFAULT_MAX_REPLAY_BYTES)
     this.maxImages = positiveBudget(options.maxImages, DEFAULT_MAX_IMAGES)
     this.maxImageBytes = positiveBudget(options.maxImageBytes, DEFAULT_MAX_IMAGE_BYTES)
@@ -238,7 +248,13 @@ export class AcpBridge {
 
   async #chat(request, headers, signal) {
     if (!this.apiKey) throw new AcpError('Not signed in', 'AUTH', 401)
-    const model = request.model || this.options.defaultModel || 'mistral-medium-latest'
+    // The account's own current model outranks the built-in default: on a
+    // Free/Pro plan the default is a model the plan does not include, and a
+    // request without a model must not open with a turn it knows will fail.
+    const model = request.model
+      || this.options.defaultModel
+      || (await this.#preferredModel())
+      || 'mistral-medium-latest'
     if (
       (request.temperature !== undefined || request.maxTokens !== undefined)
       && this.#debugEnabled()
@@ -733,9 +749,10 @@ export class AcpBridge {
     conv.activePrompt = pending
   }
 
-  // A session's configOptions are the ground truth for the thinking levels it
-  // really offers. Cache them per model so /models and the next session use the
-  // observed levels instead of the curated table.
+  // A session's configOptions are the ground truth for what this child really
+  // offers: the thinking levels it accepts and the models it can run. Cache the
+  // levels per model, and persist the model list per key so /models and the
+  // next session use the observed truth instead of the curated table.
   #noteConfigOptions(conv, options) {
     if (!Array.isArray(options)) return
     conv.configOptions = options
@@ -744,6 +761,84 @@ export class AcpBridge {
       .map((option) => (typeof option?.value === 'string' ? option.value.trim().toLowerCase() : ''))
       .filter(Boolean)
     if (levels.length > 0 && conv.model) this.offeredThinking.set(conv.model, levels)
+    const catalog = options.find((option) => option?.id === 'model')
+    if (catalog) this.#noteOfferedModels(catalog, conv, levels)
+  }
+
+  // A model this child does not list fails on the first prompt with "Unknown
+  // model". The account's plan decides that list, so it is the only honest
+  // source for /models. The signature is frozen here, at collection time: the
+  // list the host saw when this session opened is what this answer can be
+  // trusted against. An empty signature (no list computed yet) stays untrusted.
+  #noteOfferedModels(option, conv, levels) {
+    const values = (Array.isArray(option?.options) ? option.options : [])
+      .map((entry) => (typeof entry?.value === 'string' ? entry.value.trim() : ''))
+      .filter(Boolean)
+    if (values.length === 0) return
+    const models = {}
+    for (const value of values) models[value] = {}
+    const current = String(option?.currentValue ?? '').trim()
+    if (conv?.model && models[conv.model] && levels.length > 0) models[conv.model] = { thinking: levels }
+    const snapshot = {
+      catalogSig: this.#catalogSignature(),
+      collectedAt: new Date().toISOString(),
+      preferred: values.includes(current) ? current : values[0],
+      models,
+    }
+    this.offeredSnapshot = snapshot
+    this.offeredSnapshotMtime = -1
+    this.#queueOfferedWrite(snapshot)
+  }
+
+  #catalogSignature() {
+    const read = this.options.catalogSignature
+    if (typeof read !== 'function') return ''
+    try {
+      return String(read() ?? '')
+    } catch {
+      return ''
+    }
+  }
+
+  // Writes are chained: two sessions settling at once must not interleave a
+  // half-written file. Failures stay silent — this list is what the account
+  // can run, not something a conversation should fail over.
+  #queueOfferedWrite(snapshot) {
+    const body = `${JSON.stringify(snapshot, null, 2)}\n`
+    this.offeredWrites = this.offeredWrites
+      .then(async () => {
+        await mkdir(dirname(this.offeredPath), { recursive: true })
+        await writeFile(this.offeredPath, body, 'utf8')
+      })
+      .catch(() => {})
+  }
+
+  // What the account can run, read back from disk once no child is alive to
+  // ask. Cached on mtime, and on the in-memory snapshot while this process is
+  // the one that wrote it.
+  async #offeredSnapshotNow() {
+    if (this.offeredSnapshot && this.offeredSnapshotMtime === -1) return this.offeredSnapshot
+    try {
+      const info = await stat(this.offeredPath)
+      if (this.offeredSnapshot && this.offeredSnapshotMtime === info.mtimeMs) return this.offeredSnapshot
+      this.offeredSnapshot = readOfferedModels(this.offeredPath)
+      this.offeredSnapshotMtime = info.mtimeMs
+      return this.offeredSnapshot
+    } catch {
+      return this.offeredSnapshot
+    }
+  }
+
+  // The model a request without one should use: the account's own current
+  // choice, as long as the catalog still lists it. An entry that fell out of
+  // the list is not evidence that the model runs.
+  async #preferredModel() {
+    const snapshot = await this.#offeredSnapshotNow()
+    const preferred = String(snapshot?.preferred ?? '').trim()
+    if (!preferred) return ''
+    const models = snapshot?.models
+    if (!models || typeof models !== 'object' || !(preferred in models)) return ''
+    return preferred
   }
 
   #thinkingOptionOffered(conv) {
@@ -1213,6 +1308,8 @@ export class AcpBridge {
 
   async #response(conv, turn, request, { signal, release, awaitFirst = false }) {
     const id = `chatcmpl-${randomBytes(12).toString('hex')}`
+    // conv.model is set in #open before any turn exists, so the literal is only
+    // a shape guard here (normal path: unreachable).
     const model = request.model || conv.model || 'mistral-medium-latest'
     if (awaitFirst) {
       const first = await this.#nextEvent(turn, signal, this.#firstOutputMs())

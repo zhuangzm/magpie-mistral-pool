@@ -298,6 +298,13 @@ export function mapError(error) {
   if (code === -31012) return new AcpError(message, 'MODEL_REQUIRES_UPGRADE', 403, rpc?.data)
   if (code === -31004) return new AcpError(message, 'CONTEXT_WINDOW', 400)
   if (code === -31005) return new AcpError(message, 'REFUSAL', 400)
+  // -32602 is anonymous on the wire: upstream uses it both for a vanished
+  // session (data.session_id) and for a model the child does not know. Only
+  // the model-shaped one is the caller's mistake and belongs at 400; a lost
+  // session keeps falling through to the load/retune path that owns it.
+  if (code === -32602 && !rpc?.data?.session_id && /\bmodel\b|unknown\s+model/i.test(message)) {
+    return new AcpError(message, 'MODEL_UNAVAILABLE', 400, rpc?.data)
+  }
   if (/\b402\b|billing|budget exhausted|insufficient|quota|credit/i.test(message)) return new AcpError(message, 'QUOTA', 402)
   if (/\b401\b|\b403\b|unauthor|invalid.*key/i.test(message)) return new AcpError(message, 'AUTH', 401)
   if (/\b429\b|rate.?limit/i.test(message)) return new AcpError(message, 'RATE_LIMIT', 429)

@@ -38,6 +38,14 @@ const emptyThinking = process.argv.includes('--empty-thinking')
 // is created before it, so configOptions start empty and the real thinking
 // levels only arrive as a config_option_update after the delay.
 const catalogLateMs = Number(process.argv.find((arg) => arg.startsWith('--catalog-late='))?.split('=')[1]) || 0
+// --offered-models=a,b,c makes session/new advertise the account's model list
+// the way a real child does; --offered-preferred=<alias> is its currentValue.
+const offeredModelsFlag = process.argv.find((arg) => arg.startsWith('--offered-models='))
+const offeredModels = offeredModelsFlag
+  ? offeredModelsFlag.split('=').slice(1).join('=').split(',').map((value) => value.trim()).filter(Boolean)
+  : null
+const offeredPreferredFlag = process.argv.find((arg) => arg.startsWith('--offered-preferred='))
+const offeredPreferred = offeredPreferredFlag ? offeredPreferredFlag.split('=').slice(1).join('=').trim() : ''
 const sessionStoreFlag = process.argv.find((arg) => arg.startsWith('--session-store='))
 const sessionStorePath = sessionStoreFlag ? sessionStoreFlag.split('=').slice(1).join('=') : null
 let loadedUsage = null
@@ -544,11 +552,20 @@ async function handle(message) {
         currentValue: thinkingLevels[thinkingLevels.length - 1],
         options: thinkingLevels.map((value) => ({ value })),
       }]
+    const catalogOptions = offeredModels
+      ? [{
+        id: 'model',
+        currentValue: offeredPreferred && offeredModels.includes(offeredPreferred)
+          ? offeredPreferred
+          : offeredModels[0],
+        options: offeredModels.map((value) => ({ value })),
+      }]
+      : []
     send({
       id,
       result: {
         sessionId: 'fake-session',
-        configOptions: initialOptions,
+        configOptions: [...initialOptions, ...catalogOptions],
       },
     })
     return

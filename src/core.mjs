@@ -5,6 +5,7 @@
 // borrows from: MistralVibe2API's header allowlist and Vibe catalog, without
 // its User-Agent rewrite, and magpie-mistral-code's whoami/usage reads.
 
+import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 
@@ -43,6 +44,11 @@ export function markFallback(models) {
     Object.defineProperty(models, FALLBACK, { value: true, enumerable: false, configurable: true })
   }
   return models
+}
+
+/** Was this list built from the static/cache fallback rather than a live read? */
+export function isFallbackModels(models) {
+  return Boolean(models && models[FALLBACK])
 }
 
 const trimBase = (value, fallback = '') => {
@@ -336,8 +342,9 @@ export function cloneStaticModels({ advertiseContext = true } = {}) {
 }
 
 // The CLI's own wire names. The Vibe catalog lists the models but not these
-// aliases; /v1/models does. Keep them selectable so an agent configured with
-// `mistral-vibe-cli-latest` (the CLI's default route) keeps working.
+// aliases; /v1/models does. They stay selectable, and offered-model narrowing
+// decides which survive: `-cli-fast` points at Small and is always kept, while
+// `-cli-latest` / `-cli-with-tools` follow Medium and leave when it does.
 const VIBE_CLI_ALIASES = [
   'mistral-vibe-cli-latest',
   'mistral-vibe-cli-with-tools',
@@ -356,6 +363,65 @@ function withCliAliases(models, vibeOnly, { advertiseContext = true } = {}) {
     }
   }
   return models
+}
+
+// ---- What the running CLI actually offers ---------------------------------
+
+/** A fingerprint of the list's ids, so two lists from different catalogs differ. */
+export function modelCatalogSignature(models) {
+  const ids = Object.keys(models ?? {}).sort()
+  return createHash('sha256').update(ids.join('\n')).digest('hex').slice(0, 32)
+}
+
+/**
+ * The list a child last reported for one account, or null when there is none.
+ * Synchronous like readVibeCatalog: one small file, read once per /models call.
+ */
+export function readOfferedModels(file) {
+  try {
+    const parsed = JSON.parse(readFileSync(file, 'utf8'))
+    if (!parsed || typeof parsed !== 'object') return null
+    return {
+      catalogSig: String(parsed.catalogSig ?? ''),
+      collectedAt: String(parsed.collectedAt ?? ''),
+      preferred: String(parsed.preferred ?? ''),
+      models: parsed.models && typeof parsed.models === 'object' ? parsed.models : {},
+    }
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Drop every model the child did not advertise.
+ *
+ * A model outside that list fails on the first prompt with `Unknown model`, so
+ * listing it is a lie the user pays for with a failed turn. Aliases are matched
+ * by their canonical id: the catalog names `mistral-large-4-0`, a client may
+ * ask for `mistral-large-latest`.
+ *
+ * The three CLI aliases are not in the catalog: `-cli-fast` points at Small and
+ * is kept unconditionally, `-cli-latest` / `-cli-with-tools` follow Medium, so
+ * they leave exactly when Medium does. Symbols (`magpie.fellBack`) are carried
+ * over: the host uses that mark to say the list is not live.
+ */
+export function narrowModelsToOffered(models, offeredModels) {
+  const offered = new Set()
+  for (const id of Object.keys(offeredModels ?? {})) {
+    const canonical = canonicalModelId(id)
+    if (canonical) offered.add(canonical)
+  }
+  if (offered.size === 0) return models
+  const keepsMedium = offered.has(canonicalModelId('mistral-medium-latest'))
+  const kept = {}
+  for (const [id, model] of Object.entries(models ?? {})) {
+    const isCliAlias = VIBE_CLI_ALIASES.includes(id)
+    const keep = isCliAlias
+      ? (id === 'mistral-vibe-cli-fast' || keepsMedium)
+      : offered.has(canonicalModelId(id))
+    if (keep) kept[id] = model
+  }
+  return inheritSymbols(models, kept)
 }
 
 // codestral / ministral / pixtral are API-surface families. A Vibe key must
