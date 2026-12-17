@@ -125,10 +125,10 @@ How the bridge works:
 | `sessionsDir` | derived from the key hash | ACP session storage base directory; the actual root is derived per key as `<base>/<keyId>/sessions` (default `~/.magpie-mistral-pool/<keyId>/sessions`); it determines the plugin paths inside the system prompt, so keep it stable |
 | `sessionRetentionDays` | 30 | prune stored sessions whose mtime is older than N days (`0` disables) |
 | `maxSavedSessions` | 200 | keep only the newest N stored session entries (`0` disables) |
-| `maxReplayBytes` | 4194304 | transcript budget for a cold replay; exceeding it returns 413 so the client can compact instead of a silent truncation |
+| `maxReplayBytes` | by model window (4194304 for both 262K and 1M) | transcript budget for a cold replay, defaulting to `min(8 MiB, max(4 MiB, window context × 4))`: both known models stay at 4 MiB and only wider windows scale up linearly, capped at 8 MiB; an explicit value wins but is capped at 12 MiB; exceeding it returns 413 so the client can compact instead of a silent truncation |
 | `maxImages` | 20 | inline images allowed in one request; beyond it the request fails with 413 so the Magpie gateway strips images and retries |
 | `maxImageBytes` | 8388608 | total base64 byte cap across all inline images in one request (8 MiB); over it the request fails with 413 instead of dropping images silently |
-| `maxTotalBytes` | 12582912 (+65536) | hard cap on replay text plus images combined, defaulting to `maxReplayBytes + maxImageBytes + 64 KiB`; skipped when a request carries no images so plain text never trips the boundary |
+| `maxTotalBytes` | derived from the replay budget (12582912 + 65536 at 4 MiB) | hard cap on replay text plus images combined, defaulting to `maxReplayBytes + maxImageBytes + 64 KiB`, so it grows with the text budget as the window widens; an explicit value wins and does not scale with the window; skipped when a request carries no images so plain text never trips the boundary |
 | `firstOutputMs` | 720000 | first-byte budget |
 | `catalogWaitMs` | 15000 | window to wait for vibe-acp's account catalog download when `session/new` offers no thinking levels; a `session/update` push or the catalog cache landing ends it early, and a timeout silently keeps the static level table (no error, no retry); `0` disables the wait, and negative or invalid values fall back to the default |
 | `idleMs` | 300000 | idle budget between stream chunks |
@@ -248,8 +248,8 @@ Since v0.1.4, a context compaction rewrite at high context (90%+) no longer
 cold-starts either: the bridge detects a rewrite whose fingerprint is unchanged
 and only the history digests differ, then replays the rewritten full history
 with an explanatory note into the same warm child — the process and the prefix
-cache both stay hot. Replays above the replay budget (4 MiB by default since
-v0.1.12) fail loudly with 413 REPLAY_OVERFLOW instead of silently truncating
+cache both stay hot. Replays above the replay budget (scaled with the model
+window since v0.2.10 — still 4 MiB for both known models) fail loudly with 413 REPLAY_OVERFLOW instead of silently truncating
 the transcript.
 
 Since v0.1.5, two remaining edges are closed: when the warm child itself runs
@@ -334,7 +334,7 @@ Since v0.2.6: the loopback MCP listener no longer crashes the host on a malforme
 | 403 on `/billing/budget` | expected without the org-usage permission; the card shows the plan only |
 | 429 | Magpie's own retry semantics apply; the plugin invents no cooldown |
 | 499 / session interruptions | the client canceled the call or hit its own timeout (most cancels arrive in <200ms per the gateway log; the upstream never sees a reason); since v0.1.3 the ACP child stays warm and retries resume on the same session |
-| 413 REPLAY_OVERFLOW | the compacted history exceeds `maxReplayBytes` (4 MiB by default), or a single message on the incremental path does not fit the same budget; compact/trim further on the client side and retry — the child and cache stay warm, and `auto` never bills the `$30` pool for it |
+| 413 REPLAY_OVERFLOW | the compacted history exceeds `maxReplayBytes` (4 MiB by default, scaling up to at most 8 MiB since v0.2.10), or a single message on the incremental path does not fit the same budget; compact/trim further on the client side and retry — the child and cache stay warm, and `auto` never bills the `$30` pool for it |
 | 413 IMAGE_BUDGET_EXCEEDED | one turn carries more than `maxImages` (20 by default) or total inline image base64 bytes above `maxImageBytes` (8 MiB by default); let the gateway strip history images or send smaller ones and retry — it never touches the `$30` pool |
 | Timeouts | raise `firstOutputMs` / `idleMs` and check the proxy is reachable; a timeout before any byte is `TRANSPORT_TIMEOUT_FIRST_OUTPUT`, a stalled stream `TRANSPORT_TIMEOUT_IDLE` |
 | Proxy ignored | check the `proxy: <source> <url>` log line — only `option` / `environment` / `windows` (plus `system` for a forced probe) count as a hit; a PAC-only system proxy is not parsed and goes direct, so set `proxyUrl` when unsure. On Node, `undici` is still required |
