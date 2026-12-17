@@ -420,47 +420,159 @@ export function resolveVibeAcp(explicit, {
   if (configured) return configured
   if (resolvedAcpCache !== '' && exists(resolvedAcpCache)) return resolvedAcpCache
   resolvedAcpCache = ''
-  // PATH first: it is the only source that also works when `where.exe` is
-  // shadowed, and it costs one stat per directory instead of a child process.
-  const inPath = pathLookup('vibe-acp', { env, platform })
-  if (inPath) {
-    resolvedAcpCache = inPath
-    return inPath
+  const [first] = vibeAcpCandidates({ platform, probe, env, home, pathLookup })
+  if (first) {
+    resolvedAcpCache = first
+    return first
   }
+  return 'vibe-acp'
+}
+
+/**
+ * Every place a `vibe-acp` can live, in preference order.
+ *
+ * PATH first: it is the only source that also works when `where.exe` is
+ * shadowed, and it costs one stat per directory instead of a child process.
+ * The plugin's own copy stays last so a user's `uv tool install` always wins.
+ */
+function vibeAcpCandidates({
+  platform = process.platform,
+  probe = probeVibeAcpOnPath,
+  env = process.env,
+  home = homedir(),
+  pathLookup = findExecutableInPath,
+} = {}) {
+  const found = []
+  const seen = new Set()
+  const add = (candidate) => {
+    if (!candidate) return
+    const key = platform === 'win32' ? String(candidate).toLowerCase() : String(candidate)
+    if (seen.has(key)) return
+    seen.add(key)
+    found.push(candidate)
+  }
+  add(pathLookup('vibe-acp', { env, platform }))
   if (platform === 'win32') {
-    const found = String(probe() || '').trim()
-    if (found !== '') {
-      resolvedAcpCache = found
-      return found
-    }
+    add(String(probe() || '').trim())
     const localExe = join(home, '.local', 'bin', 'vibe-acp.exe')
-    if (isExecutableFile(localExe, platform)) {
-      resolvedAcpCache = localExe
-      return localExe
-    }
-    const own = ownVibeAcpPath({ env, home, platform })
-    if (isExecutableFile(own, platform)) {
-      resolvedAcpCache = own
-      return own
-    }
-    return 'vibe-acp'
-  }
-  for (const candidate of [
-    join(home, '.local', 'bin', 'vibe-acp'),
-    '/opt/homebrew/bin/vibe-acp',
-    '/usr/local/bin/vibe-acp',
-  ]) {
-    if (isExecutableFile(candidate, platform)) {
-      resolvedAcpCache = candidate
-      return candidate
+    if (isExecutableFile(localExe, platform)) add(localExe)
+  } else {
+    for (const candidate of [
+      join(home, '.local', 'bin', 'vibe-acp'),
+      '/opt/homebrew/bin/vibe-acp',
+      '/usr/local/bin/vibe-acp',
+    ]) {
+      if (isExecutableFile(candidate, platform)) add(candidate)
     }
   }
   const own = ownVibeAcpPath({ env, home, platform })
-  if (isExecutableFile(own, platform)) {
-    resolvedAcpCache = own
-    return own
+  if (isExecutableFile(own, platform)) add(own)
+  return found
+}
+
+// ---- CLI version floor -----------------------------------------------------
+// A vibe-acp older than 3.2.0 keeps the model catalog off, so every model in a
+// catalog built for 3.2 fails with `Unknown model`. The floor only ever chooses
+// between implicit candidates: an explicit path (options.vibeAcpPath /
+// VIBE_ACP_CMD) is honoured as given, with a warning when it is too old.
+export const VIBE_ACP_MIN_VERSION = '3.2.0'
+
+const versionCache = new Map() // absolute path -> version string, or null
+
+/** Forget every probed version; called after an install moves a binary in. */
+export function clearVibeVersionCache() {
+  versionCache.clear()
+  resolvedAcpCache = ''
+}
+
+function versionNumbers(text) {
+  const matches = String(text ?? '').match(/\d+\.\d+\.\d+/g)
+  if (!matches || matches.length === 0) return null
+  // The banner ends with the version ("python.exe <path> 3.2.0") and a path can
+  // carry its own dotted number, so the last match is the version.
+  return matches[matches.length - 1].split('.').map((part) => Number(part))
+}
+
+/** `version >= floor`. A version that cannot be parsed never meets a floor. */
+export function versionAtLeast(version, floor = VIBE_ACP_MIN_VERSION) {
+  const have = versionNumbers(version)
+  const want = versionNumbers(floor)
+  if (!have || !want) return false
+  for (let index = 0; index < 3; index += 1) {
+    if (have[index] !== want[index]) return have[index] > want[index]
   }
-  return 'vibe-acp'
+  return true
+}
+
+/**
+ * The version `--version` prints, or null when the binary does not answer.
+ *
+ * Synchronous on purpose: it runs while a conversation is being opened, and a
+ * binary that cannot say its version must not become a spawn that fails later.
+ * `run` is injectable so tests can answer without a real executable.
+ */
+export function vibeVersionOf(binary, {
+  args,
+  timeoutMs = 5_000,
+  platform = process.platform,
+  comspec,
+  run = spawnSync,
+} = {}) {
+  const key = String(binary ?? '').trim()
+  if (key === '') return null
+  if (versionCache.has(key)) return versionCache.get(key)
+  let version = null
+  try {
+    const launch = cmdShimArgv(key, [...(Array.isArray(args) ? args : []), '--version'], { platform, comspec })
+    const result = run(launch.file, launch.argv, {
+      encoding: 'utf8',
+      windowsHide: true,
+      windowsVerbatimArguments: launch.windowsVerbatimArguments,
+      timeout: Number(timeoutMs) > 0 ? Number(timeoutMs) : 5_000,
+    })
+    if (result && result.status === 0) {
+      const text = String(result.stdout ?? '').trim() || String(result.stderr ?? '').trim()
+      const matches = text.match(/\d+\.\d+\.\d+/g)
+      version = matches && matches.length ? matches[matches.length - 1] : null
+    }
+  } catch {
+    version = null
+  }
+  versionCache.set(key, version)
+  return version
+}
+
+/**
+ * The binary to launch, with the version it reports.
+ *
+ * Implicit candidates are filtered by `minVersion`. When none of them meets it
+ * the first available one is still returned (`meetsFloor: false`) so a machine
+ * whose only copy is old keeps working instead of losing ACP entirely.
+ */
+export function pickVibeAcp(explicit, {
+  minVersion = VIBE_ACP_MIN_VERSION,
+  versionOf = vibeVersionOf,
+  versionOptions,
+  platform = process.platform,
+  probe = probeVibeAcpOnPath,
+  env = process.env,
+  home = homedir(),
+  pathLookup = findExecutableInPath,
+} = {}) {
+  const configured = String(explicit || env.VIBE_ACP_CMD || '').trim()
+  if (configured !== '') {
+    const version = versionOf(configured, versionOptions)
+    return { binary: configured, version, meetsFloor: versionAtLeast(version, minVersion), explicit: true }
+  }
+  let fallback = null
+  for (const candidate of vibeAcpCandidates({ platform, probe, env, home, pathLookup })) {
+    const version = versionOf(candidate, versionOptions)
+    if (versionAtLeast(version, minVersion)) {
+      return { binary: candidate, version, meetsFloor: true, explicit: false }
+    }
+    if (!fallback) fallback = { binary: candidate, version, meetsFloor: false, explicit: false }
+  }
+  return fallback ?? { binary: 'vibe-acp', version: null, meetsFloor: false, explicit: false }
 }
 
 /** Whether `vibe-acp` can actually be launched right now (used by engine auto). */

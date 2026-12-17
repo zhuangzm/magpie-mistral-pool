@@ -15,12 +15,13 @@ import {
   buildChildEnv,
   cmdShimArgv,
   killTree,
+  pickVibeAcp,
   prepareVibeHome,
   pruneSessionsDir,
   resolveEffort,
   resolveModelSpec,
-  resolveVibeAcp,
   stableSessionsDir,
+  VIBE_ACP_MIN_VERSION,
   vibeGroupName,
 } from './config.mjs'
 import {
@@ -544,7 +545,15 @@ export class AcpBridge {
     try {
       await this.bridge.start()
       throwIfAborted(signal)
-      binary = resolveVibeAcp(this.options.vibeAcpPath)
+      // W-6: implicit copies below the floor are skipped, so a machine that
+      // also holds an old vibe-acp never launches the copy that cannot serve
+      // the catalog. An explicit path is still honoured, only warned about.
+      const picked = pickVibeAcp(this.options.vibeAcpPath)
+      binary = picked.binary
+      if (!picked.meetsFloor && picked.version && !this.warnedOldAcp) {
+        this.warnedOldAcp = true
+        this.log?.('warn', `vibe-acp ${picked.version} is older than ${VIBE_ACP_MIN_VERSION}; the model catalog may be off and models will fail with "Unknown model"`)
+      }
       const root = mkdtempSync(join(tmpdir(), 'magpie-vibe-acp-'))
       conv.runnerDir = root
       const vibeHome = join(root, 'vibe_home')

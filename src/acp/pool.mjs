@@ -7,7 +7,7 @@
 
 import { spawn } from 'node:child_process'
 import { createAcpBridge } from './runtime.mjs'
-import { cmdShimArgv, resolveVibeAcp } from './config.mjs'
+import { cmdShimArgv } from './config.mjs'
 
 const isBridgeBusy = (bridge) => (
   typeof bridge.isBusy === 'function'
@@ -117,14 +117,21 @@ export function createBridgePool({
   }
 }
 
-/** Does vibe-acp --version exit 0? Never throws; 5 s ceiling (20 s after an install). */
-export function probeCliInstalled({ vibeAcpPath, vibeAcpArgs, timeoutMs = 5_000 } = {}) {
+/**
+ * Does this vibe-acp answer `--version` with exit 0? Never throws; 5 s ceiling
+ * (20 s after an install).
+ *
+ * The caller resolves the binary: a version floor decides which copy to launch
+ * (config.mjs pickVibeAcp), and probing a different copy here would let an old
+ * one on PATH hide the one that is actually going to run.
+ */
+export function probeCliInstalled({ binary, vibeAcpArgs, timeoutMs = 5_000 } = {}) {
   return new Promise((resolve) => {
-    const binary = resolveVibeAcp(vibeAcpPath)
+    const launchTarget = String(binary ?? 'vibe-acp')
     const baseArgs = Array.isArray(vibeAcpArgs) ? vibeAcpArgs.map(String) : []
     let child
     try {
-      const launch = cmdShimArgv(binary, [...baseArgs, '--version'])
+      const launch = cmdShimArgv(launchTarget, [...baseArgs, '--version'])
       child = spawn(launch.file, launch.argv, {
         windowsHide: true,
         windowsVerbatimArguments: launch.windowsVerbatimArguments,

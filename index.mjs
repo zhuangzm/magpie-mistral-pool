@@ -51,7 +51,13 @@ import {
   usageFromBilling,
 } from './src/billing.mjs'
 import { createTransport } from './src/transport.mjs'
-import { isVibeAcpAvailable, sourceVibeHome, staticThinkingLevels } from './src/acp/config.mjs'
+import {
+  clearVibeVersionCache,
+  isVibeAcpAvailable,
+  pickVibeAcp,
+  sourceVibeHome,
+  staticThinkingLevels,
+} from './src/acp/config.mjs'
 import { resolveProxy } from './src/proxy.mjs'
 import {
   POLL_EVERY_MS,
@@ -77,7 +83,7 @@ import {
   resolveEngine,
 } from './src/auto.mjs'
 import { createBridgePool, probeCliInstalled } from './src/acp/pool.mjs'
-import { installVibeAcp } from './src/acp/install.mjs'
+import { installVibeAcp, ownVibeAcpPath } from './src/acp/install.mjs'
 
 const KEY_TYPE_TTL_MS = 10 * 60 * 1_000
 // How long a model this account was denied for stays off both pools (pi's
@@ -367,10 +373,25 @@ export async function server(input = {}, options = {}) {
     }),
   })
   const { acpFor, evictBridge, peek: peekBridge } = bridgePool
-  const probeAcp = () => probeCliInstalled({
-    vibeAcpPath: options.vibeAcpPath,
-    vibeAcpArgs: options.vibeAcpArgs,
+  // W-6: implicit copies are filtered by a version floor — a vibe-acp older
+  // than 3.2.0 keeps the model catalog off, so a catalog built for 3.2 lists
+  // models it answers with "Unknown model". An explicit path is honoured as
+  // given; picking a different binary than the user pointed at is worse than
+  // the error the old one produces.
+  const pickAcp = ({ timeoutMs } = {}) => pickVibeAcp(options.vibeAcpPath, {
+    versionOptions: { args: options.vibeAcpArgs, timeoutMs },
   })
+  // What the host's install button reacts to. An implicit copy below the floor
+  // counts as "not installed", so the button appears instead of ACP failing on
+  // the first request with models the old CLI cannot serve; install() also uses
+  // this, so a too-old copy is never mistaken for "nothing left to do".
+  const acpInstalled = () => {
+    const picked = pickAcp()
+    if (picked.explicit) {
+      return probeCliInstalled({ binary: picked.binary, vibeAcpArgs: options.vibeAcpArgs })
+    }
+    return Promise.resolve(picked.meetsFloor)
+  }
 
   // auto only: the escape hatch for users who never want the $30 pool touched.
   const disableAcpFallback = () => readBoolOption('disable_acp_fallback', options.disableAcpFallback)
@@ -429,10 +450,10 @@ export async function server(input = {}, options = {}) {
   const authCli = engine !== 'direct'
     ? {
         name: 'vibe-acp',
-        manual: 'Install Mistral Vibe CLI: uv tool install --python 3.14 mistral-vibe (or set options.vibeAcpPath)',
-        installed: () => probeAcp(),
+        manual: 'Install Mistral Vibe CLI 3.2.0 or newer: uv tool install --python 3.14 mistral-vibe (or set options.vibeAcpPath)',
+        installed: () => acpInstalled(),
         install: async ({ signal } = {}) => {
-          if (await probeAcp()) return
+          if (await acpInstalled()) return
           // 1) The pinned, checksum-verified release, through the plugin's
           //    resolved-proxy transport (never a bare global fetch that would
           //    ignore the proxy the sockets already use).
@@ -449,13 +470,16 @@ export async function server(input = {}, options = {}) {
           }
           if (!pinnedError) {
             // A freshly unpacked 100 MB binary may need more than the usual 5 s
-            // to answer --version the first time.
+            // to answer --version the first time. Probe the copy the installer
+            // just wrote: an older vibe-acp earlier in the candidate list must
+            // not answer for it.
             const installed = await probeCliInstalled({
-              vibeAcpPath: options.vibeAcpPath,
+              binary: ownVibeAcpPath(),
               vibeAcpArgs: options.vibeAcpArgs,
               timeoutMs: 20_000,
             })
             if (installed) {
+              clearVibeVersionCache()
               acpUnavailableUntil = 0
               acpBinaryProbe = null
               return
@@ -504,10 +528,15 @@ export async function server(input = {}, options = {}) {
               else reject(new Error(`uv tool install exited with ${code}; install the Mistral Vibe CLI manually`))
             })
           })
-          const ok = await probeAcp()
+          // The copy uv just wrote may be the first one to answer --version:
+          // drop the memoised "not installed" answers before probing again.
+          clearVibeVersionCache()
+          const ok = await acpInstalled()
           if (!ok) throw new Error('vibe-acp still not detected after install; see the manual instructions')
           // A CLI that just landed must be usable immediately: drop both the
-          // "not available" cooldown and the cached probe answer.
+          // "not available" cooldown and the cached probe answer. The version
+          // cache itself was already dropped above and now holds the fresh
+          // answer, so it is kept.
           acpUnavailableUntil = 0
           acpBinaryProbe = null
         },
