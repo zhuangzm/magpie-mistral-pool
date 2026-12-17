@@ -10,8 +10,8 @@
 | 远端 | <https://github.com/zhuangzm/magpie-mistral-pool>，**Public**，默认分支 `main`，topic `magpie-plugin` |
 | npm 名 | `@solary/magpie-mistral-pool`，版本 `0.2.10`（**尚未发布，可选通道**；当前以 GitHub 分发） |
 | Magpie 插件名 | `Mistral Vibe (honest)`；provider `mistral-vibe`（第二条入口 `mistral-vibe-api`） |
-| 已就绪 | 中英双 README（`README.md` / `README.en.md`）、MIT LICENSE、`magpie.*` 元数据、CI（ubuntu/windows/macos × node 20/22/24）、`v0.1.0`–`v0.2.9` 的 tag 与 Release 已发（最新 `v0.2.9`）；`v0.2.10` 代码已提交、**待打 tag / Release** |
-| 已验证 | `node --test` 348/348（进程自行退出，v0.2.10 基线 = v0.2.9 的 315 + 本版新增 33，全本地 mock）；`npm pack --dry-run` 22 文件 / 119.4 kB（解包 372.7 kB），不含 `docs/`、`test/`、`fixtures/`、`scripts/`、实验 JSON；CI 三平台 × node 20/22/24 共 9 个 job（`0.2.3` run `46657391888`；`0.2.6` run `47038664388`；`5cf939e` 的 `47040481546`、`v0.2.7` 的 `47043617748`、`v0.2.8` 的 `48054287830`（首跑为孤儿回收计时 flake、re-run 后转绿）、`v0.2.9` 的 run `49073690317` **首跑 9/9 全绿**；`v0.2.10` 待发） |
+| 已就绪 | 中英双 README（`README.md` / `README.en.md`）、MIT LICENSE、`magpie.*` 元数据、CI（ubuntu/windows/macos × node 20/22/24）、`v0.1.0`–`v0.2.10` 的 tag 与 Release 已发（最新 `v0.2.10`） |
+| 已验证 | `node --test` 348/348（进程自行退出，v0.2.10 基线 = v0.2.9 的 315 + 本版新增 33，全本地 mock）；`npm pack --dry-run` 22 文件 / 119.4 kB（解包 372.7 kB），不含 `docs/`、`test/`、`fixtures/`、`scripts/`、实验 JSON；CI 三平台 × node 20/22/24 共 9 个 job（`0.2.3` run `46657391888`；`0.2.6` run `47038664388`；`5cf939e` 的 `47040481546`、`v0.2.7` 的 `47043617748`、`v0.2.8` 的 `48054287830`（首跑为孤儿回收计时 flake、re-run 后转绿）、`v0.2.9` 的 run `49073690317` **首跑 9/9 全绿**；`v0.2.10` 的 run `49968700221`（首跑 8/9：`node 24 / macos-latest` 的 `ACP keeps a young unsettled turn and a busy bridge working` 计时断言 flake，re-run 后 9/9）） |
 | 待完成 | Discover 收录（topic 已加，等 `tagged` cron 下一次跑到）、市场 `registry.json` 精编 entry（可选） |
 
 ## 1. 推到 GitHub（已完成）
@@ -27,7 +27,7 @@ git push -u origin main
 
 首次推送由 Git Credential Manager 弹浏览器登录，token 已缓存，后续推送不再打扰。想显式走 token 就用 `git push https://<token>@github.com/zhuangzm/magpie-mistral-pool.git main`，但别把带 token 的 URL 留在 `git remote -v` 里。
 
-git push/fetch 若需代理，以当前本机代理为准显式传 `-c http.proxy=... -c https.proxy=...`（2026-12-08 起 `127.0.0.1:7890`；2026-11 期间为 `10090`，历史文档中的旧端口仅作记录）。
+git push/fetch 若需代理，以当前本机代理为准显式传 `-c http.proxy=... -c https.proxy=...`（2026-12-17 起为 `127.0.0.1:10090`；2026-12-08 前后短期用过 `7890`，历史文档中的旧端口仅作记录）。
 
 **必须 Public**：Magpie 的 `github:owner/repo` spec 是匿名拉取的，私有仓库装不上。
 
