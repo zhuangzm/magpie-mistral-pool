@@ -8,10 +8,10 @@
 | --- | --- |
 | 代码仓库 | `D:\workspaceAI\magpie-mistral-pool`，分支 `main` |
 | 远端 | <https://github.com/zhuangzm/magpie-mistral-pool>，**Public**，默认分支 `main`，topic `magpie-plugin` |
-| npm 名 | `@solary/magpie-mistral-pool`，版本 `0.2.9`（**尚未发布，可选通道**；当前以 GitHub 分发） |
+| npm 名 | `@solary/magpie-mistral-pool`，版本 `0.2.10`（**尚未发布，可选通道**；当前以 GitHub 分发） |
 | Magpie 插件名 | `Mistral Vibe (honest)`；provider `mistral-vibe`（第二条入口 `mistral-vibe-api`） |
-| 已就绪 | 中英双 README（`README.md` / `README.en.md`）、MIT LICENSE、`magpie.*` 元数据、CI（ubuntu/windows/macos × node 20/22/24）、`v0.1.0`–`v0.2.9` 的 tag 与 Release 已发（最新 `v0.2.9`） |
-| 已验证 | `node --test` 315/315（进程自行退出，v0.2.9 基线 = v0.2.8 的 285 + 本版新增 30，全本地 mock）；`npm pack --dry-run` 22 文件 / 110.8 kB（解包 349.8 kB），不含 `docs/`、`test/`、`fixtures/`、`scripts/`、实验 JSON；CI 三平台 × node 20/22/24 共 9 个 job（`0.2.3` run `46657391888`；`0.2.6` run `47038664388`；`5cf939e` 的 `47040481546`、`v0.2.7` 的 `47043617748`、`v0.2.8` 的 `48054287830`（首跑为孤儿回收计时 flake、re-run 后转绿）、`v0.2.9` 的 run `49073690317` **首跑 9/9 全绿**——W-1 计时治理的最终验收通过，无 re-run） |
+| 已就绪 | 中英双 README（`README.md` / `README.en.md`）、MIT LICENSE、`magpie.*` 元数据、CI（ubuntu/windows/macos × node 20/22/24）、`v0.1.0`–`v0.2.9` 的 tag 与 Release 已发（最新 `v0.2.9`）；`v0.2.10` 代码已提交、**待打 tag / Release** |
+| 已验证 | `node --test` 348/348（进程自行退出，v0.2.10 基线 = v0.2.9 的 315 + 本版新增 33，全本地 mock）；`npm pack --dry-run` 22 文件 / 119.4 kB（解包 372.7 kB），不含 `docs/`、`test/`、`fixtures/`、`scripts/`、实验 JSON；CI 三平台 × node 20/22/24 共 9 个 job（`0.2.3` run `46657391888`；`0.2.6` run `47038664388`；`5cf939e` 的 `47040481546`、`v0.2.7` 的 `47043617748`、`v0.2.8` 的 `48054287830`（首跑为孤儿回收计时 flake、re-run 后转绿）、`v0.2.9` 的 run `49073690317` **首跑 9/9 全绿**；`v0.2.10` 待发） |
 | 待完成 | Discover 收录（topic 已加，等 `tagged` cron 下一次跑到）、市场 `registry.json` 精编 entry（可选） |
 
 ## 1. 推到 GitHub（已完成）
